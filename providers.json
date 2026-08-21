@@ -1,0 +1,104 @@
+{
+  "openrouter": {
+    "adapter": "openrouter",
+    "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "api_key_env": "OPENROUTER_API_KEY",
+    "models_endpoint": "https://openrouter.ai/api/v1/models",
+    "zdr_endpoint": "https://openrouter.ai/api/v1/endpoints/zdr",
+    "provider_endpoint_template": "https://openrouter.ai/api/v1/models/{model_id}/endpoints",
+    "supports": {
+      "reasoning": true,
+      "zdr": true,
+      "provider_routing": true,
+      "context_length": true,
+      "model_sorting": ["intelligence", "price"],
+      "models_listing": true
+    },
+    "settings": {
+      "zdr": true,
+      "routing": "cheapest-healthy"
+    }
+  },
+
+  "openai": {
+    "adapter": "openai",
+    "endpoint": "https://api.openai.com/v1/chat/completions",
+    "api_key_env": "OPENAI_API_KEY",
+    "models_endpoint": "https://api.openai.com/v1/models",
+    "supports": {
+      "reasoning": true,
+      "zdr": false,
+      "provider_routing": false,
+      "context_length": false,
+      "model_sorting": [],
+      "models_listing": true
+    },
+    "settings": {
+      "reasoning_parameter": "reasoning_effort"
+    }
+  },
+
+  "anthropic": {
+    "adapter": "anthropic",
+    "endpoint": "https://api.anthropic.com/v1/messages",
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "auth_header": "x-api-key",
+    "models_endpoint": "https://api.anthropic.com/v1/models",
+    "anthropic_version": "2023-06-01",
+    "default_max_tokens": 8192,
+    "supports": {
+      "reasoning": false,
+      "zdr": false,
+      "provider_routing": false,
+      "context_length": false,
+      "model_sorting": [],
+      "models_listing": true
+    }
+  },
+
+  "google": {
+    "adapter": "google",
+    "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "api_key_env": "GOOGLE_API_KEY",
+    "models_endpoint": null,
+    "supports": {
+      "reasoning": false,
+      "zdr": false,
+      "provider_routing": false,
+      "context_length": false,
+      "model_sorting": [],
+      "models_listing": false
+    }
+  },
+
+  "ollama": {
+    "adapter": "ollama",
+    "endpoint": "http://localhost:11434/v1/chat/completions",
+    "api_key_env": null,
+    "models_endpoint": "http://localhost:11434/v1/models",
+    "supports": {
+      "reasoning": false,
+      "zdr": false,
+      "provider_routing": false,
+      "context_length": false,
+      "model_sorting": [],
+      "models_listing": true
+    }
+  },
+
+  "custom_openai_compatible": {
+    "adapter": "openai-compatible",
+    "endpoint": null,
+    "api_key_env": "LLM_API_KEY",
+    "models_endpoint": null,
+    "supports": {
+      "reasoning": false,
+      "zdr": false,
+      "provider_routing": false,
+      "context_length": false,
+      "model_sorting": [],
+      "models_listing": false
+    },
+    "note": "Template — copy and fill in 'endpoint' (and optionally 'api_key_env'/'models_endpoint')"
+  }
+}

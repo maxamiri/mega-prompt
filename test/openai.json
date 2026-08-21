@@ -1,0 +1,12 @@
+{
+  "name": "OpenAI smoke test",
+  "main_prompt": "Answer the question. Output only the final answer.",
+  "sections": [{"tag": "question", "type": "single", "path": "question.md"}],
+  "output_dir": "test/output",
+  "submission": {
+    "provider": "openai",
+    "models": ["gpt-5.6-luna"],
+    "reasoning": "none",
+    "interactive": false
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Anthropic smoke test",
+  "main_prompt": "Answer the question. Output only the final answer.",
+  "sections": [{"tag": "question", "type": "single", "path": "question.md"}],
+  "output_dir": "test/output",
+  "submission": {
+    "provider": "anthropic",
+    "models": ["claude-haiku-4-5-20251001"],
+    "reasoning": "none",
+    "interactive": false
+  }
+}

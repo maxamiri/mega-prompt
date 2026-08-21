@@ -1,0 +1,12 @@
+{
+  "name": "Google smoke test",
+  "main_prompt": "Answer the question. Output only the final answer.",
+  "sections": [{"tag": "question", "type": "single", "path": "question.md"}],
+  "output_dir": "test/output",
+  "submission": {
+    "provider": "google",
+    "models": ["gemini-3.7-flash"],
+    "reasoning": "none",
+    "interactive": false
+  }
+}

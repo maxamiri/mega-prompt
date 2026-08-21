@@ -1,0 +1,40 @@
+__pycache__/
+*.pyc
+
+# Dependencies and generated build/test output
+/node_modules/
+/dist/
+output/
+test/output/
+
+# LaTeX and document build artifacts
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.nav
+*.out
+*.pdf
+*.run.xml
+*.snm
+*.synctex.gz
+*.toc
+*.vrb
+
+# Generated prompt/reply artifacts
+mega-prompt-*.txt
+mega-reply*.txt
+
+# Temporary/editor files
+*.bak
+*.swp
+*.swo
+*.tmp
+.DS_Store
+
+.env

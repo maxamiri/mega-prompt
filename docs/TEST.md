@@ -1,0 +1,103 @@
+# Testing mega-prompt
+
+The repository has an offline Bun test suite and a separate set of live
+provider smoke tests. The offline suite is the normal validation command and
+does not require network access or API keys.
+
+## Run the offline suite
+
+From the project root:
+
+```bash
+bun test
+```
+
+Run one area when working on a specific component:
+
+```bash
+bun test test/unit/mega-prompt/
+bun test test/unit/providers/
+bun test test/unit/submit/
+bun test test/unit/interactive/
+bun test test/unit/mcp/
+bun test test/integration/
+```
+
+Use `bun test --watch` during development.
+
+## Test layout
+
+```text
+test/
+├── unit/
+│   ├── mega-prompt/
+│   │   ├── assemble.test.ts
+│   │   └── known.test.ts
+│   ├── providers/
+│   │   ├── anthropic.test.ts
+│   │   ├── http.test.ts
+│   │   ├── index.test.ts
+│   │   ├── openai-compatible.test.ts
+│   │   └── openrouter.test.ts
+│   ├── submit/
+│   │   └── submission.test.ts
+│   ├── interactive/
+│   │   └── selection.test.ts
+│   └── mcp/
+│       └── mcp.test.ts
+├── integration/
+│   └── cli.test.ts
+└── test-utils.ts
+```
+
+## What the tests cover
+
+The `mega-prompt` tests cover configuration and environment loading, section
+builders, glob matching, command execution, conversion, sanitisation, prompt
+assembly, and the optional `known` block.
+
+Provider tests cover HTTP helpers, authentication headers, response parsing,
+adapter selection, and the OpenAI-compatible, OpenRouter, and Anthropic
+adapters. Network calls are mocked.
+
+Submission and interactive tests cover provider loading, model display,
+pricing, model matching, reasoning selection, and API submission. Prompt and
+fetch dependencies are replaced with test doubles.
+
+MCP tests cover tool definitions, server initialisation, dry-run assembly,
+submission, returned response content, file-system integration, and environment
+handling.
+
+CLI integration tests cover argument parsing, section listing, bundle mode,
+dry runs, and the supported section types.
+
+## Test isolation
+
+Offline tests use temporary directories and mocked network, prompt, process, or
+file-system boundaries where required. A test must not depend on a developer's
+`.env`, provider account, home directory, or existing output files.
+
+When adding a test:
+
+- keep live API requests out of `test/unit/` and `test/integration/`;
+- create temporary files instead of writing fixtures into the repository;
+- restore replaced globals and environment variables in cleanup hooks;
+- check saved bundles and responses when the behaviour includes file output;
+- test both success and failure paths for commands and provider responses.
+
+## Live provider smoke tests
+
+The JSON files at the top of `test/` make real provider requests:
+
+```bash
+bun run src/cli.ts --config test/openrouter.json
+bun run src/cli.ts --config test/openai.json
+bun run src/cli.ts --config test/anthropic.json
+bun run src/cli.ts --config test/google.json
+```
+
+These checks require network access, a valid API key in `.env`, and an available
+model ID. They verify authentication, request construction, response parsing,
+and output-file creation. They are not part of the offline suite. See
+[`../test/README.md`](../test/README.md) for the current model names and other
+provider-specific notes.

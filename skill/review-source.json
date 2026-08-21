@@ -1,0 +1,40 @@
+{
+  "name": "Review mega-prompt source and documentation",
+  "main_prompt": "Review this project as a maintainer. Check whether README.md accurately and completely describes the current implementation. Compare documented behavior, CLI examples, configuration fields, section types, command execution, sanitization, provider submission, and output files against the included TypeScript source and package metadata. Report confirmed discrepancies with file paths and symbols or line references where possible. Separate correctness issues from documentation improvements. Finally, propose one useful new feature that fits the current architecture, explain the user benefit, and name the likely files that would need to change. Do not invent behavior that is not present in the supplied files.",
+  "sections": [
+    {
+      "tag": "source",
+      "type": "glob",
+      "path": "../src/**/*.ts",
+      "impact": "All TypeScript implementation files under src"
+    },
+    {
+      "tag": "readme",
+      "type": "single",
+      "path": "../README.md",
+      "impact": "The public project documentation to verify"
+    },
+    {
+      "tag": "package",
+      "type": "single",
+      "path": "../package.json",
+      "impact": "Build and runtime scripts used by README examples"
+    },
+    {
+      "tag": "providers",
+      "type": "single",
+      "path": "../providers.json",
+      "impact": "Configured provider names and capabilities"
+    }
+  ],
+  "inject_section_roles": true,
+  "max_file_chars": 200000,
+  "output_dir": "output",
+  "submission": {
+    "provider": "openrouter",
+    "models": ["nvidia/nemotron-3-ultra-550b-a55b:free"],
+    "reasoning": "high",
+    "enforce_zdr": false,
+    "interactive": false
+  }
+}

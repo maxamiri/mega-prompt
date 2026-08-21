@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "local": {
+      "type": "local",
+      "command": ["bun", "./src/mcp.ts"],
+      "enabled": true
+    }
+  }
+}

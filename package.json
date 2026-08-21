@@ -1,0 +1,25 @@
+{
+  "name": "mega-prompt",
+  "version": "1.0.0",
+  "description": "Config-driven RAG-like context assembly and LLM submission tool",
+  "type": "module",
+  "bin": {
+    "mega-prompt": "./dist/cli.js",
+    "mega-prompt-mcp": "./dist/mcp.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "bun test",
+    "start": "bun run src/cli.ts",
+    "mega-prompt": "bun run src/cli.ts",
+    "list": "bun run src/cli.ts --list-sections",
+    "dry-run": "bun run src/cli.ts --dry-run",
+    "models": "bun run src/cli.ts --show-models",
+    "dev": "bun --watch run src/cli.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "bun-types": "latest",
+    "typescript": "^5.7.3"
+  }
+}

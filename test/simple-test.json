@@ -1,0 +1,20 @@
+{
+  "name": "Test Config",
+  "main_prompt": "Answer the question. Output only the final answer.",
+  "sections": [
+    {
+      "tag": "question",
+      "type": "single",
+      "path": "question.md",
+      "impact": "A minimal smoke-test question"
+    }
+  ],
+  "output_dir": "test/output",
+  "submission": {
+    "provider": "openrouter",
+    "models": ["nemotron-3.5-lightning:free"],
+    "reasoning": "none",
+    "enforce_zdr": false,
+    "interactive": false
+  }
+}
