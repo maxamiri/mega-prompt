@@ -183,7 +183,7 @@ export async function submitToApi(
         method: "POST",
         headers: { "Content-Type": "application/json", ...prepared.headers },
         body: JSON.stringify(prepared.payload),
-        signal: AbortSignal.timeout((requestTimeout ?? 300) * 1000),
+        signal: AbortSignal.timeout((requestTimeout ?? 900) * 1000),
       });
       if (!response.ok) {
         lastErr = `HTTP ${response.status}\n\n${await response.text()}`;

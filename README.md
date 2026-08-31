@@ -63,6 +63,46 @@ Environment variables already present in the shell take precedence over values
 loaded from `.env`. The tool looks for `.env` beside the config file and then
 in the current working directory.
 
+## Architecture
+
+Mega-Prompt has two layers. The assembly layer reads a configuration, resolves
+paths relative to the configuration directory, collects ordered sections,
+optionally converts or executes them, applies final sanitization, and returns a
+single prompt string. The CLI and MCP layer saves that string as an inspectable
+bundle before optionally submitting it to a provider.
+
+The main implementation is organized as follows:
+
+- `src/mega-prompt.ts` contains configuration types, file/glob/command
+  sections, conversion, known-context blocks, sanitization, and
+  `assemblePrompt`.
+- `src/cli.ts` provides the command-line interface and writes prompt bundles.
+- `src/submit.ts` and `src/interactive.ts` handle provider loading, model
+  selection, submission, retries, context checks, and usage reporting.
+- `src/providers/` contains the provider-adapter interface and OpenRouter,
+  OpenAI-compatible, and Anthropic implementations. Provider names and
+  adapter names are resolved case-insensitively; unknown adapters fall back to
+  the OpenAI-compatible implementation.
+- `src/mcp.ts` exposes `mega` and `mega_return` through an MCP stdio server,
+  while `helpers/` contains optional conversion and command helpers.
+
+The public library surface is emitted by `tsc` into `dist/` with JavaScript and
+declaration files. The package exposes `mega-prompt` and `mega-prompt-mcp`
+executables through the `bin` entries in `package.json`. The project has no
+runtime npm dependencies; Bun supplies the runtime, HTTP client, and process
+execution APIs.
+
+The test suite is offline by default and uses mocked HTTP, filesystem, prompt,
+and process boundaries. Provider smoke-test configurations under `test/` are
+separate and may contact external services. Run `bun test` and `bun run build`
+after implementation changes.
+
+The security boundary is important: `command` sections and document
+converters execute local processes with the configuration directory as their
+working directory. They are not sandboxed. Sanitization applies to captured
+output, not to side effects performed by those processes, so configurations
+must be reviewed before execution.
+
 ## MCP (Model Context Protocol) server
 
 `mega-prompt` includes an MCP server that exposes prompt assembly and submission
@@ -384,7 +424,8 @@ the CLI. Models and providers can also be overridden from the command line.
 default in the supplied `providers.json`. Set `enforce_zdr` to `false` or use
 `--no-zdr` when ZDR is not required. `min_provider_uptime` controls the
 minimum OpenRouter upstream uptime threshold and defaults to 90 percent.
-`request_timeout` sets the API request timeout in seconds and defaults to 300.
+`request_timeout` sets the API request timeout in seconds and defaults to 900
+(15 minutes).
 
 Provider definitions live in [`providers.json`](providers.json), or in a file
 passed with `--provider-file`. Built-in adapters cover OpenRouter, OpenAI,
