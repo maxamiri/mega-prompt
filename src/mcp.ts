@@ -23,8 +23,8 @@ import {
 import {
   loadProviders,
 } from "./submit.js";
-import { selectModelsLib, checkAndSubmitLib, resolveSubmissionConfigLib } from "./interactive.js";
-import type { ModelSelection } from "./interactive.js";
+import { handleSubmissionLib } from "./interactive.js";
+import type { AgentRunner } from "./agent.js";
 
 // ============================================================================
 // Types
@@ -42,6 +42,7 @@ export interface MegaArgs {
   outputDir?: string;
   known?: string;
   noKnown?: boolean;
+  mode?: "completion" | "agent";
 }
 
 export interface MegaReturnArgs extends MegaArgs {
@@ -85,11 +86,37 @@ function getTimestamp(): string {
   return `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;
 }
 
+/** Resolve included/excluded tags, assemble the prompt, and write the bundle file.
+ * Shared by dry-run and submission (both completion and agent mode), which previously
+ * each reimplemented this sequence separately. */
+function resolveAndAssembleBundle(
+  cfg: MegaPromptConfig,
+  args: MegaArgs,
+  fs: FileSystemOps,
+  spawnSync: SpawnSyncFn,
+  outputDir: string
+): { prompt: string; bundlePath: string; timestamp: string } {
+  const sections = cfg.sections ?? [];
+  const includedTags = args.include
+    ? parseTagSet(args.include)
+    : new Set(sections.filter((s) => s.default !== false).map((s) => s.tag));
+  const excludedTags = parseTagSet(args.exclude);
+  for (const tag of excludedTags) includedTags.delete(tag);
+
+  const prompt = assemblePrompt(cfg, includedTags, fs, spawnSync);
+  const timestamp = getTimestamp();
+  const bundlePath = join(outputDir, `mega-prompt-${timestamp}.txt`);
+  writeFileSync(bundlePath, prompt);
+  return { prompt, bundlePath, timestamp };
+}
+
 export async function runMegaInternal(
   args: MegaArgs,
   fs: FileSystemOps = defaultFsOps,
   spawnSync: SpawnSyncFn = (cmd, opts) => Bun.spawnSync(cmd, opts),
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  agentRunner?: AgentRunner,
+  onToken?: (modelId: string, text: string) => void
 ): Promise<MegaResult> {
   try {
     // Load config
@@ -97,98 +124,39 @@ export async function runMegaInternal(
 
     // Resolve the <known> block against the caller's overrides
     applyKnownOverrides(cfg, args);
+    if (args.mode) cfg.submission = { ...(cfg.submission ?? {}), mode: args.mode };
 
     // Load .env
     loadEnvFile([cfg._config_dir, process.cwd()], fs);
 
-    // For dry-run, we don't need submission config
-    if (args.dryRun) {
-      return await assembleAndSaveOnly(cfg, args, fs, spawnSync);
-    }
-
-    // Load providers
-    const providers = loadProviders();
-    const [provCfg, subCfg] = resolveSubmissionConfigLib(cfg, { provider: args.provider }, providers);
-
-    // Check API key
-    if (provCfg.api_key_env && !process.env[provCfg.api_key_env]) {
-      return {
-        success: false,
-        error: `${provCfg.api_key_env} is not set. Set it in your environment or .env file.`,
-      };
-    }
-
-    // Determine output directory
     const outputDir = resolve(args.outputDir ?? cfg.output_dir ?? "output");
     mkdirSync(outputDir, { recursive: true });
+    const { prompt, bundlePath, timestamp } = resolveAndAssembleBundle(cfg, args, fs, spawnSync, outputDir);
 
-    // Assemble prompt
-    const sections = cfg.sections ?? [];
-    let includedTags = args.include
-      ? parseTagSet(args.include)
-      : new Set(sections.filter((s) => s.default !== false).map((s) => s.tag));
-    const excludedTags = parseTagSet(args.exclude);
-    for (const t of excludedTags) includedTags.delete(t);
-
-    const prompt = assemblePrompt(cfg, includedTags, fs, spawnSync);
-    const timestamp = getTimestamp();
-    const bundlePath = join(outputDir, `mega-prompt-${timestamp}.txt`);
-    writeFileSync(bundlePath, prompt);
-
+    // Dry-run needs no submission config or providers.json — the bundle above is all it does.
     if (args.dryRun) {
-      return {
-        success: true,
-        bundlePath,
-        outputFiles: [bundlePath],
-      };
+      return { success: true, bundlePath, outputFiles: [bundlePath], responseFiles: [] };
     }
 
-    // Select models
+    const providers = loadProviders();
     const submitArgs = {
       models: args.models,
       provider: args.provider,
       reasoning: args.reasoning,
       noZdr: args.noZdr ?? false,
     };
-    const selected = await selectModelsLib(submitArgs, subCfg, provCfg, fetchFn);
-    
-    // Submit
-    const submitResult = await checkAndSubmitLib(
-      prompt,
-      selected,
-      provCfg,
-      subCfg,
-      timestamp,
-      outputDir,
-      args.noZdr ?? false,
-      fetchFn
-    );
+    // Both completion and agent mode run through the same Mastra-backed path from here;
+    // handleSubmissionLib dispatches on cfg.submission.mode (already normalized above).
+    const result = await handleSubmissionLib(prompt, submitArgs, cfg, timestamp, outputDir, providers, fetchFn, undefined, agentRunner, onToken);
 
-    const outputFiles = [bundlePath, ...submitResult.outputFiles];
-    if (submitResult.submitted === 0 && submitResult.errors.length === 0) {
-      return {
-        success: false,
-        bundlePath,
-        outputFiles,
-        responseFiles: submitResult.responseFiles,
-        error: "No models submitted",
-      };
-    }
-    if (submitResult.errors.length > 0) {
-      return {
-        success: false,
-        bundlePath,
-        outputFiles,
-        responseFiles: submitResult.responseFiles,
-        error: submitResult.errors.join("; "),
-      };
-    }
-
+    const outputFiles = [bundlePath, ...(result.outputFiles ?? [])];
     return {
-      success: true,
+      success: result.success,
       bundlePath,
       outputFiles,
-      responseFiles: submitResult.responseFiles,
+      responseFiles: result.responseFiles ?? [],
+      usage: result.usage as MegaResult["usage"],
+      error: result.error,
     };
   } catch (e: any) {
     return {
@@ -198,41 +166,15 @@ export async function runMegaInternal(
   }
 }
 
-async function assembleAndSaveOnly(
-  cfg: MegaPromptConfig,
-  args: MegaArgs,
-  fs: FileSystemOps,
-  spawnSync: SpawnSyncFn
-): Promise<MegaResult> {
-  const sections = cfg.sections ?? [];
-  let includedTags = args.include
-    ? parseTagSet(args.include)
-    : new Set(sections.filter((s) => s.default !== false).map((s) => s.tag));
-  const excludedTags = parseTagSet(args.exclude);
-  for (const t of excludedTags) includedTags.delete(t);
-
-  const prompt = assemblePrompt(cfg, includedTags, fs, spawnSync);
-  const timestamp = getTimestamp();
-  const outputDir = resolve(args.outputDir ?? cfg.output_dir ?? "output");
-  mkdirSync(outputDir, { recursive: true });
-  const bundlePath = join(outputDir, `mega-prompt-${timestamp}.txt`);
-  writeFileSync(bundlePath, prompt);
-
-  return {
-    success: true,
-    bundlePath,
-    outputFiles: [bundlePath],
-    responseFiles: [],
-  };
-}
-
 export async function runMegaReturnInternal(
   args: MegaReturnArgs,
   fs: FileSystemOps = defaultFsOps,
   spawnSync: SpawnSyncFn = (cmd, opts) => Bun.spawnSync(cmd, opts),
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  agentRunner?: AgentRunner,
+  onToken?: (modelId: string, text: string) => void
 ): Promise<MegaResult> {
-  const result = await runMegaInternal(args, fs, spawnSync, fetchFn);
+  const result = await runMegaInternal(args, fs, spawnSync, fetchFn, agentRunner, onToken);
   
   if (!result.success || !result.bundlePath) {
     return result;
@@ -248,7 +190,7 @@ export async function runMegaReturnInternal(
     return {
       ...result,
       success: false,
-      error: "No response file found after submission",
+      error: result.error ?? "No response file found after submission",
     };
   }
 
@@ -288,6 +230,11 @@ export const megaTool: MCPTool = {
       provider: {
         type: "string",
         description: "Override the configured provider name",
+      },
+      mode: {
+        type: "string",
+        enum: ["completion", "agent"],
+        description: "Execution mode",
       },
       models: {
         anyOf: [
@@ -348,6 +295,11 @@ export const megaReturnTool: MCPTool = {
       provider: {
         type: "string",
         description: "Override the configured provider name",
+      },
+      mode: {
+        type: "string",
+        enum: ["completion", "agent"],
+        description: "Execution mode",
       },
       models: {
         anyOf: [
@@ -414,16 +366,42 @@ export interface MCPNotification {
 
 export type MCPMessage = MCPRequest | MCPResponse | MCPNotification;
 
+export type ProgressNotifier = (message: string) => void;
+export type MCPToolHandler = (params: any, notify?: ProgressNotifier) => Promise<any>;
+
+/** Converts a message-only ProgressNotifier into a per-model onToken(modelId, text)
+ * callback, throttled to roughly one heartbeat per second or every ~500 characters
+ * (whichever comes first) so a fast stream doesn't flood the stdio JSON-RPC transport
+ * with a notification per chunk. No numeric progress/total is fabricated — token counts
+ * aren't a meaningful "percent done," so this only reports that the run is still alive. */
+export function toTokenNotifier(notify?: ProgressNotifier): ((modelId: string, text: string) => void) | undefined {
+  if (!notify) return undefined;
+  const THROTTLE_MS = 1000;
+  const THROTTLE_CHARS = 500;
+  const buffers = new Map<string, { chars: number; lastFlush: number }>();
+  return (modelId: string, text: string) => {
+    const state = buffers.get(modelId) ?? { chars: 0, lastFlush: Date.now() };
+    state.chars += text.length;
+    const now = Date.now();
+    if (state.chars >= THROTTLE_CHARS || now - state.lastFlush >= THROTTLE_MS) {
+      notify(`[${modelId}] streaming… ${state.chars} characters received so far`);
+      state.chars = 0;
+      state.lastFlush = now;
+    }
+    buffers.set(modelId, state);
+  };
+}
+
 export class MegaPromptMCPServer {
   private tools: Map<string, MCPTool> = new Map();
-  private handlers: Map<string, (params: any) => Promise<any>> = new Map();
+  private handlers: Map<string, MCPToolHandler> = new Map();
 
   constructor() {
     this.registerTool(megaTool, this.handleMega.bind(this));
     this.registerTool(megaReturnTool, this.handleMegaReturn.bind(this));
   }
 
-  registerTool(tool: MCPTool, handler: (params: any) => Promise<any>): void {
+  registerTool(tool: MCPTool, handler: MCPToolHandler): void {
     this.tools.set(tool.name, tool);
     this.handlers.set(tool.name, handler);
   }
@@ -479,7 +457,23 @@ export class MegaPromptMCPServer {
             };
           }
 
-          const result = await handler(args);
+          // Standard MCP progress token (params._meta.progressToken): when present, stream
+          // notifications/progress heartbeats on stdout while the tool call is in flight, so
+          // a client watching this long-lived stdio call sees liveness during a multi-minute
+          // generation instead of one silent gap before the final response.
+          const progressToken = params?._meta?.progressToken;
+          const notify: ProgressNotifier | undefined = progressToken !== undefined
+            ? (message: string) => {
+                const notification: MCPNotification = {
+                  jsonrpc: "2.0",
+                  method: "notifications/progress",
+                  params: { progressToken, message },
+                };
+                process.stdout.write(JSON.stringify(notification) + "\n");
+              }
+            : undefined;
+
+          const result = await handler(args, notify);
           return {
             jsonrpc: "2.0",
             id,
@@ -511,12 +505,12 @@ export class MegaPromptMCPServer {
     }
   }
 
-  async handleMega(args: MegaArgs): Promise<MegaResult> {
-    return runMegaInternal(args);
+  async handleMega(args: MegaArgs, notify?: ProgressNotifier): Promise<MegaResult> {
+    return runMegaInternal(args, undefined, undefined, undefined, undefined, toTokenNotifier(notify));
   }
 
-  async handleMegaReturn(args: MegaReturnArgs): Promise<MegaResult> {
-    return runMegaReturnInternal(args);
+  async handleMegaReturn(args: MegaReturnArgs, notify?: ProgressNotifier): Promise<MegaResult> {
+    return runMegaReturnInternal(args, undefined, undefined, undefined, undefined, toTokenNotifier(notify));
   }
 
   // For stdio transport

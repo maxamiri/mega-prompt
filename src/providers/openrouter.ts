@@ -1,9 +1,11 @@
 import type { ProviderConfig } from "../mega-prompt.js";
-import { apiFetch, authHeaders, parseOpenAIResponse } from "./http.js";
+import { apiFetch, authHeaders } from "./http.js";
 import type { ProviderAdapter, ProviderModel, ProviderRequest, FetchFn } from "./types.js";
 
 interface Endpoint { status?: number; uptime_last_1d?: number; uptime_last_30m?: number; pricing?: { prompt?: number; completion?: number }; tag?: string }
 
+/** Model-listing, ZDR-eligibility, and subprovider lookups. Generation now goes through
+ * Mastra (src/model-resolution.ts), which reuses buildOpenRouterProviderOptions below. */
 export class OpenRouterAdapter implements ProviderAdapter {
   readonly name = "openrouter";
 
@@ -37,21 +39,20 @@ export class OpenRouterAdapter implements ProviderAdapter {
     return (best.tag ?? "").split("/")[0] || null;
   }
 
-  prepareRequest(config: ProviderConfig, request: ProviderRequest) {
-    const payload: Record<string, unknown> = {
-      model: request.model,
-      messages: [{ role: "user", content: request.prompt }],
-    };
-    const provider: Record<string, unknown> = {};
-    const settings = config.settings ?? {};
-    const zdr = request.enforceZdr ?? settings.zdr;
-    if (zdr !== undefined) provider.zdr = zdr;
-    if (request.reasoning) provider.require_parameters = true;
-    if (request.routingProvider) provider.order = [request.routingProvider];
-    else if (settings.routing === "cheapest-healthy") provider.sort = "price";
-    if (Object.keys(provider).length) payload.provider = provider;
-    return { endpoint: config.endpoint!, headers: authHeaders(config), payload };
-  }
+}
 
-  parseResponse = parseOpenAIResponse;
+/** OpenRouter's ZDR-enforcement / provider-routing decision logic, used by Mastra model
+ * resolution (src/model-resolution.ts) to build the outgoing `provider` request field. */
+export function buildOpenRouterProviderOptions(
+  config: ProviderConfig,
+  request: Pick<ProviderRequest, "enforceZdr" | "reasoning" | "routingProvider">
+): Record<string, unknown> | undefined {
+  const provider: Record<string, unknown> = {};
+  const settings = config.settings ?? {};
+  const zdr = request.enforceZdr ?? settings.zdr;
+  if (zdr !== undefined) provider.zdr = zdr;
+  if (request.reasoning) provider.require_parameters = true;
+  if (request.routingProvider) provider.order = [request.routingProvider];
+  else if (settings.routing === "cheapest-healthy") provider.sort = "price";
+  return Object.keys(provider).length ? provider : undefined;
 }

@@ -1,7 +1,8 @@
 import type { ProviderConfig } from "../mega-prompt.js";
-import { apiFetch, authHeaders, parseOpenAIResponse } from "./http.js";
-import type { ProviderAdapter, ProviderModel, ProviderRequest, FetchFn } from "./types.js";
+import { apiFetch, authHeaders } from "./http.js";
+import type { ProviderAdapter, ProviderModel, FetchFn } from "./types.js";
 
+/** Model-listing only; generation now goes through Mastra (src/model-resolution.ts). */
 export class AnthropicAdapter implements ProviderAdapter {
   readonly name = "anthropic";
 
@@ -15,18 +16,4 @@ export class AnthropicAdapter implements ProviderAdapter {
 
   async fetchZdrModelIds(): Promise<Set<string> | null> { return null; }
   async fetchBestSubprovider(): Promise<string | null> { return null; }
-
-  prepareRequest(config: ProviderConfig, request: ProviderRequest) {
-    return {
-      endpoint: config.endpoint!,
-      headers: authHeaders(config),
-      payload: {
-        model: request.model,
-        max_tokens: config.default_max_tokens ?? 8192,
-        messages: [{ role: "user", content: request.prompt }],
-      },
-    };
-  }
-
-  parseResponse = parseOpenAIResponse;
 }

@@ -1,8 +1,8 @@
-import { readFileSync, existsSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ProviderConfig as _ProviderConfig } from "./mega-prompt.js";
-import { getProviderAdapter, createAdapters } from "./providers/index.js";
-import type { ProviderModel, FetchFn, ProviderAdapter } from "./providers/types.js";
+import { getProviderAdapter } from "./providers/index.js";
+import type { ProviderModel, FetchFn } from "./providers/types.js";
 export type ProviderConfig = _ProviderConfig;
 
 export type OpenRouterModel = ProviderModel;
@@ -141,115 +141,4 @@ export async function fetchBestSubprovider(
 ): Promise<string | null> {
   const adapter = getProviderAdapter(provCfg, fetchFn);
   return adapter.fetchBestSubprovider(provCfg, modelId, minUptime);
-}
-
-export interface SubmissionResult {
-  success: boolean;
-  outputFiles: string[];
-  responsePath?: string;
-  error?: string;
-}
-
-export async function submitToApi(
-  prompt: string,
-  model: string,
-  provCfg: ProviderConfig,
-  timestamp: string,
-  outputDir: string,
-  reasoning?: string | null,
-  enforceZdr?: boolean,
-  routingProvider?: string | null,
-  pricingMap?: Map<string, [number, number]>,
-  requestTimeout?: number,
-  fetchFn?: FetchFn
-): Promise<SubmissionResult> {
-  const provName = provCfg._name ?? "api";
-  const label = `[${model} @ ${provName}]`;
-
-  const adapter = getProviderAdapter(provCfg, fetchFn);
-  const prepared = adapter.prepareRequest(provCfg, { model, prompt, reasoning, enforceZdr, routingProvider });
-  if (provCfg.default_max_tokens && !prepared.payload.max_tokens) prepared.payload.max_tokens = provCfg.default_max_tokens;
-
-  const modelSlug = model.replace(/\//g, "-");
-  const reasoningStr = reasoning ?? "none";
-  const baseName = `mega-reply-${modelSlug}-${reasoningStr}-${timestamp}`;
-
-  let lastErr: string | undefined;
-  let resJson: Record<string, unknown> | null = null;
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await (fetchFn ?? fetch)(prepared.endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...prepared.headers },
-        body: JSON.stringify(prepared.payload),
-        signal: AbortSignal.timeout((requestTimeout ?? 900) * 1000),
-      });
-      if (!response.ok) {
-        lastErr = `HTTP ${response.status}\n\n${await response.text()}`;
-        if (response.status >= 500 || response.status === 429) continue;
-        break;
-      }
-      const text = await response.text();
-      if (!text.trim()) {
-        lastErr = `HTTP 200 but empty response body`;
-        continue;
-      }
-      resJson = JSON.parse(text);
-      break;
-    } catch (e: any) {
-      lastErr = `Request failed: ${e.message ?? e}`;
-      if (attempt === 0) continue;
-    }
-  }
-
-  if (!resJson) {
-    console.log(`${label} Error: request failed after retry`);
-    const debugPath = join(outputDir, `${baseName}_debug.txt`);
-    writeFileSync(debugPath, lastErr ?? "unknown error");
-    console.log(`${label} Saved raw response to ${debugPath}`);
-    return {
-      success: false,
-      outputFiles: [debugPath],
-      error: lastErr ?? "unknown error",
-    };
-  }
-
-  const parsed = adapter.parseResponse(resJson);
-  const content = parsed.content;
-  const reasoningContent = parsed.reasoning;
-
-  const outPath = join(outputDir, `${baseName}.txt`);
-  const outputFiles = [outPath];
-  writeFileSync(outPath, String(content));
-  console.log(`${label} Saved response to ${outPath}`);
-
-  if (reasoningContent) {
-    const thinkPath = join(outputDir, `${baseName}_think.txt`);
-    outputFiles.push(thinkPath);
-    writeFileSync(thinkPath, `Reasoning trace — ${model} (${reasoningStr}, ${timestamp})\n\n${reasoningContent}`);
-    console.log(`${label} Saved reasoning trace to ${thinkPath}`);
-  }
-
-  const usage = (resJson.usage ?? {}) as Record<string, number>;
-  const promptTok = usage.prompt_tokens ?? usage.input_tokens;
-  const completTok = usage.completion_tokens ?? usage.output_tokens;
-  if (promptTok || completTok) {
-    const pt = promptTok ?? 0;
-    const ct = completTok ?? 0;
-    const [pinPrice, poutPrice] = pricingMap?.get(model) ?? [0, 0];
-    const inCost = pt * pinPrice;
-    const outCost = ct * poutPrice;
-    const totalCost = inCost + outCost;
-    console.log(`\n${label} Token usage & cost:`);
-    console.log(`  Input  : ${pt.toLocaleString().padStart(10)} tokens  x $${pinPrice.toFixed(8)}  = $${inCost.toFixed(6)}`);
-    console.log(`  Output : ${ct.toLocaleString().padStart(10)} tokens  x $${poutPrice.toFixed(8)}  = $${outCost.toFixed(6)}`);
-    console.log(`  Total  : ${(pt + ct).toLocaleString().padStart(10)} tokens               = $${totalCost.toFixed(6)}`);
-  }
-
-  return {
-    success: true,
-    outputFiles,
-    responsePath: outPath,
-  };
 }

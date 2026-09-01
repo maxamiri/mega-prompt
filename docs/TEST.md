@@ -33,6 +33,10 @@ test/
 │   ├── mega-prompt/
 │   │   ├── assemble.test.ts
 │   │   └── known.test.ts
+│   ├── agent/
+│   │   └── agent.test.ts
+│   ├── model-resolution/
+│   │   └── model-resolution.test.ts
 │   ├── providers/
 │   │   ├── anthropic.test.ts
 │   │   ├── http.test.ts
@@ -56,13 +60,21 @@ The `mega-prompt` tests cover configuration and environment loading, section
 builders, glob matching, command execution, conversion, sanitisation, prompt
 assembly, and the optional `known` block.
 
-Provider tests cover HTTP helpers, authentication headers, response parsing,
-adapter selection, and the OpenAI-compatible, OpenRouter, and Anthropic
-adapters. Network calls are mocked.
+Provider tests cover HTTP helpers, authentication headers, adapter selection,
+model listing, ZDR-eligible-model lookup, and OpenRouter upstream routing across
+the OpenAI-compatible, OpenRouter, and Anthropic adapters. Network calls are
+mocked.
+
+Agent tests cover the tool registry and its permission gates, approval
+behavior in interactive and non-interactive runs, step budgets, and the
+`_agent.json` sidecar. Model-resolution tests cover turning a `providers.json`
+entry into an Anthropic-native or OpenAI-compatible model, request-field
+mapping, and the idle-timeout transport wrapper.
 
 Submission and interactive tests cover provider loading, model display,
-pricing, model matching, reasoning selection, and API submission. Prompt and
-fetch dependencies are replaced with test doubles.
+pricing, model matching, reasoning selection, and submission through the shared
+Mastra runner in both completion and agent mode. Prompt, fetch, and agent-runner
+dependencies are replaced with test doubles.
 
 MCP tests cover tool definitions, server initialisation, dry-run assembly,
 submission, returned response content, file-system integration, and environment
@@ -101,3 +113,15 @@ model ID. They verify authentication, request construction, response parsing,
 and output-file creation. They are not part of the offline suite. See
 [`../test/README.md`](../test/README.md) for the current model names and other
 provider-specific notes.
+
+Two live checks cover agent mode specifically:
+
+```bash
+# Minimal check that the model actually calls the read tool.
+bun run src/cli.ts --config test/agent-live.json --no-zdr
+```
+
+`real-tests/feature-addons/` is a larger end-to-end fixture: a tiny Bun server
+the agent must modify with the `read` and `edit` tools, with optional mitmproxy
+capture for inspecting the raw provider traffic. See its
+[`README.md`](../real-tests/feature-addons/README.md).

@@ -521,6 +521,28 @@ describe("mega-prompt - Prompt Assembly", () => {
     expect(result).toContain("<a> — Important context");
   });
 
+  test("assemblePrompt explains that selected files are already bundled", () => {
+    const testConfig = { ...SAMPLE_CONFIG, _config_dir: "/config" };
+    const testFs = createMockFS({
+      "/config/a.txt": "Content A",
+    });
+    const cfg = {
+      ...testConfig,
+      sections: [
+        { tag: "a", type: "single" as const, path: "a.txt", impact: "Important context" },
+      ],
+    };
+    const result = assemblePrompt(cfg, new Set(["a"]), testFs);
+    expect(result).toContain("[BUNDLE INSTRUCTIONS]");
+    expect(result).toContain("preassembled snapshot of the configured input files");
+    expect(result).toContain("do not fetch or reread an item merely to retrieve content that is shown below");
+    expect(result).toContain("If the read tool is unavailable, do not try to read these files again; they are already included below");
+    expect(result).toContain("If write or edit tools are unavailable and the task asks you to create or modify files");
+    expect(result).toContain("using unified diff syntax");
+    expect(result).toContain('<file path="a.txt">');
+    expect(result.indexOf("[BUNDLE INSTRUCTIONS]")).toBeLessThan(result.indexOf('<file path="a.txt">'));
+  });
+
   test("assemblePrompt does not inject roles when disabled", () => {
     const testConfig = { ...SAMPLE_CONFIG, _config_dir: "/config" };
     const testFs = createMockFS({
@@ -549,7 +571,14 @@ describe("mega-prompt - Prompt Assembly", () => {
     };
     const result = assemblePrompt(cfg, new Set(["long"]), testFs);
     expect(result).toContain("truncated");
-    expect(result.length).toBeLessThan(longContent.length + 200);
+    expect(result).not.toContain(longContent);
+
+    // Bound the rendered section against a short-content baseline (same preamble/wrapper
+    // overhead) plus max_file_chars, so this catches a truncation regression regardless of
+    // unrelated preamble-text changes.
+    const shortFs = createMockFS({ "/config/long.txt": "x" });
+    const baseline = assemblePrompt(cfg, new Set(["long"]), shortFs);
+    expect(result.length).toBeLessThan(baseline.length + testConfig.max_file_chars + 100);
   });
 
   test("assemblePrompt uses section-specific max_file_chars", () => {

@@ -73,6 +73,12 @@ describe("cli - Argument Parsing", () => {
     expect(args.reasoning).toBe("medium");
   });
 
+  test("parseArgs handles --mode", () => {
+    process.argv = ["bun", "cli.ts", "--mode", "agent"];
+    const args = parseArgs();
+    expect(args.mode).toBe("agent");
+  });
+
   test("parseArgs handles --no-zdr", () => {
     process.argv = ["bun", "cli.ts", "--no-zdr"];
     const args = parseArgs();

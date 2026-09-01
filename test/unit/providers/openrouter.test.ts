@@ -1,5 +1,5 @@
 import { test, expect, describe, mock } from "bun:test";
-import { OpenRouterAdapter } from "../../../src/providers/openrouter.ts";
+import { OpenRouterAdapter, buildOpenRouterProviderOptions } from "../../../src/providers/openrouter.ts";
 import type { ProviderConfig, ProviderRequest } from "../../../src/mega-prompt.ts";
 import { createMockResponse, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS } from "../../test-utils.ts";
 
@@ -125,7 +125,10 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
     expect(result).toBeNull();
   });
 
-  test("prepareRequest includes ZDR setting", () => {
+  // buildOpenRouterProviderOptions is the decision logic shared with Mastra model
+  // resolution (src/model-resolution.ts); prepareRequest itself was retired along with
+  // the legacy generation path.
+  test("buildOpenRouterProviderOptions includes ZDR setting", () => {
     const config: ProviderConfig = {
       adapter: "openrouter",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
@@ -138,12 +141,10 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
       prompt: "Hello",
       enforceZdr: true,
     };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.provider).toEqual({ zdr: true });
+    expect(buildOpenRouterProviderOptions(config, request)).toEqual({ zdr: true });
   });
 
-  test("prepareRequest includes reasoning require_parameters", () => {
+  test("buildOpenRouterProviderOptions includes reasoning require_parameters", () => {
     const config: ProviderConfig = {
       adapter: "openrouter",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
@@ -155,12 +156,10 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
       prompt: "Hello",
       reasoning: "high",
     };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.provider).toEqual({ require_parameters: true });
+    expect(buildOpenRouterProviderOptions(config, request)).toEqual({ require_parameters: true });
   });
 
-  test("prepareRequest includes routing provider order", () => {
+  test("buildOpenRouterProviderOptions includes routing provider order", () => {
     const config: ProviderConfig = {
       adapter: "openrouter",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
@@ -172,12 +171,10 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
       prompt: "Hello",
       routingProvider: "provider1",
     };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.provider).toEqual({ order: ["provider1"] });
+    expect(buildOpenRouterProviderOptions(config, request)).toEqual({ order: ["provider1"] });
   });
 
-  test("prepareRequest uses cheapest-healthy sort from settings", () => {
+  test("buildOpenRouterProviderOptions uses cheapest-healthy sort from settings", () => {
     const config: ProviderConfig = {
       adapter: "openrouter",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
@@ -189,12 +186,10 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
       model: "model-a",
       prompt: "Hello",
     };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.provider).toEqual({ sort: "price" });
+    expect(buildOpenRouterProviderOptions(config, request)).toEqual({ sort: "price" });
   });
 
-  test("prepareRequest merges multiple provider options", () => {
+  test("buildOpenRouterProviderOptions merges multiple provider options", () => {
     const config: ProviderConfig = {
       adapter: "openrouter",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
@@ -209,16 +204,14 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
       reasoning: "high",
       routingProvider: "provider1",
     };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.provider).toEqual({
+    expect(buildOpenRouterProviderOptions(config, request)).toEqual({
       zdr: true,
       require_parameters: true,
       order: ["provider1"],
     });
   });
 
-  test("prepareRequest omits provider if no options", () => {
+  test("buildOpenRouterProviderOptions returns undefined if no options", () => {
     const config: ProviderConfig = {
       adapter: "openrouter",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
@@ -228,8 +221,6 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
       model: "model-a",
       prompt: "Hello",
     };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.provider).toBeUndefined();
+    expect(buildOpenRouterProviderOptions(config, request)).toBeUndefined();
   });
 });

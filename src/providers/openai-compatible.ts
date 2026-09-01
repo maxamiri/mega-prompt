@@ -1,7 +1,8 @@
 import type { ProviderConfig } from "../mega-prompt.js";
-import { apiFetch, authHeaders, parseOpenAIResponse } from "./http.js";
-import type { ProviderAdapter, ProviderModel, ProviderRequest, FetchFn } from "./types.js";
+import { apiFetch, authHeaders } from "./http.js";
+import type { ProviderAdapter, ProviderModel, FetchFn } from "./types.js";
 
+/** Model-listing only; generation now goes through Mastra (src/model-resolution.ts). */
 export class OpenAICompatibleAdapter implements ProviderAdapter {
   constructor(
     public readonly name: string,
@@ -18,21 +19,4 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
 
   async fetchZdrModelIds(): Promise<Set<string> | null> { return null; }
   async fetchBestSubprovider(): Promise<string | null> { return null; }
-
-  prepareRequest(config: ProviderConfig, request: ProviderRequest) {
-    const payload: Record<string, unknown> = {
-      model: request.model,
-      messages: [{ role: "user", content: request.prompt }],
-    };
-    if (request.reasoning && config.supports?.reasoning) {
-      if (config.settings?.reasoning_parameter === "reasoning_effort") {
-        payload.reasoning_effort = request.reasoning;
-      } else {
-        payload.reasoning = { effort: request.reasoning };
-      }
-    }
-    return { endpoint: config.endpoint!, headers: authHeaders(config), payload };
-  }
-
-  parseResponse = parseOpenAIResponse;
 }

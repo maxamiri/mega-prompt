@@ -1,0 +1,23 @@
+{
+  "name": "Mastra agent smoke test",
+  "main_prompt": "Call the read tool on agent-live-target.md now. The file is not included in this prompt. After the tool returns, reply with exactly: TOOL_READ_OK.",
+  "sections": [],
+  "output_dir": "test/output",
+  "submission": {
+    "mode": "agent",
+    "provider": "openrouter",
+    "models": ["z-ai/glm-5.3-flash"],
+    "reasoning": "none",
+    "interactive": false
+  },
+  "agent": {
+    "instructions": "You must call read on agent-live-target.md before answering, even if you think the request is simple. Do not modify files or run commands.",
+    "max_steps": 6,
+    "tools": {
+      "read": { "enabled": true },
+      "edit": { "enabled": false },
+      "write": { "enabled": false },
+      "bash": { "enabled": false }
+    }
+  }
+}

@@ -19,6 +19,7 @@ import {
   displayProviderModels,
 } from "./submit.js";
 import { handleSubmission } from "./interactive.js";
+import type { AgentToolEvent } from "./agent.js";
 
 interface Args {
   config?: string;
@@ -36,6 +37,7 @@ interface Args {
   bundle?: string;
   known?: string;
   noKnown: boolean;
+  mode?: "completion" | "agent";
 }
 
 export function parseArgs(): Args {
@@ -59,6 +61,7 @@ export function parseArgs(): Args {
       case "--provider": args.provider = a[++i]; break;
       case "--provider-file": args.providerFile = a[++i]; break;
       case "--reasoning": args.reasoning = a[++i] as any; break;
+      case "--mode": args.mode = a[++i] as any; break;
       case "--no-zdr": args.noZdr = true; break;
       case "--show-models": args.showModels = true; break;
       case "--list-sections": args.listSections = true; break;
@@ -90,6 +93,7 @@ Options:
   --provider             Override provider name
   --models               Comma-separated model IDs
   --reasoning            Reasoning level: none | low | medium | high
+  --mode                 Execution mode: completion | agent
   --no-zdr               Disable ZDR enforcement
   --show-models          Fetch and display models from provider
   --list-sections        List config sections
@@ -124,7 +128,22 @@ export function bundleMinimalConfig(args: Args): MegaPromptConfig {
   if (args.provider) submission.provider = args.provider;
   if (args.models) submission.models = args.models.split(",").map(t => t.trim()).filter(Boolean);
   if (args.reasoning) submission.reasoning = args.reasoning;
+  if (args.mode) submission.mode = args.mode;
   return { name: "", main_prompt: "", sections: [], output_dir: "output", submission };
+}
+
+// Renders a tool call's args/result compactly for the live progress log; not the
+// authoritative record (that's the saved `_agent.json` sidecar), so a generous but
+// bounded truncation is fine here.
+function formatToolValue(value: unknown, maxLen = 160): string {
+  if (value === undefined) return "";
+  let str: string;
+  try {
+    str = JSON.stringify(value) ?? String(value);
+  } catch {
+    str = String(value);
+  }
+  return str.length > maxLen ? `${str.slice(0, maxLen)}…` : str;
 }
 
 export async function main() {
@@ -152,6 +171,7 @@ export async function main() {
   }
 
   const cfg: MegaPromptConfig = args.config ? loadConfig(args.config) : bundleMinimalConfig(args);
+  if (args.mode) cfg.submission = { ...(cfg.submission ?? {}), mode: args.mode };
 
   // Load local .env (config dir first, then CWD) before any env lookups.
   loadEnvFile([cfg._config_dir, process.cwd()]);
@@ -209,7 +229,38 @@ export async function main() {
   }
 
   const providers = loadProviders(args.providerFile);
-  await handleSubmission(prompt, args, cfg, timestamp, outputDir, providers);
+  // Print streamed tokens live, labeled per model so parallel submissions stay legible on
+  // one terminal — the saved output files (not this log) are the authoritative response.
+  // A `[model] ` tag opens each line; text is written as-is (not one line per chunk, which
+  // used to print a `[model]` tag per token) and a fresh tag only appears after a real
+  // newline in the model's own output or after a tool-event line interrupts it.
+  const lineOpen: Record<string, boolean> = {};
+  const closeLine = (modelId: string) => {
+    if (lineOpen[modelId]) {
+      process.stdout.write("\n");
+      lineOpen[modelId] = false;
+    }
+  };
+  const onToken = (modelId: string, text: string) => {
+    if (!lineOpen[modelId]) {
+      process.stdout.write(`[${modelId}] `);
+      lineOpen[modelId] = true;
+    }
+    process.stdout.write(text);
+    if (text.endsWith("\n")) lineOpen[modelId] = false;
+  };
+  const onToolEvent = (modelId: string, event: AgentToolEvent) => {
+    closeLine(modelId);
+    if (event.type === "call") {
+      process.stdout.write(`[${modelId}] -> ${event.toolName} ${formatToolValue(event.args)}\n`);
+    } else if (event.type === "result") {
+      process.stdout.write(`[${modelId}] <- ${event.toolName} ${formatToolValue(event.result)}\n`);
+    } else {
+      const message = event.error instanceof Error ? event.error.message : String(event.error);
+      process.stdout.write(`[${modelId}] x  ${event.toolName} failed: ${message}\n`);
+    }
+  };
+  await handleSubmission(prompt, args, cfg, timestamp, outputDir, providers, undefined, undefined, undefined, onToken, onToolEvent);
 }
 
 if (import.meta.main) {

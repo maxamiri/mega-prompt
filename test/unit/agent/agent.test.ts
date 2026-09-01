@@ -1,0 +1,230 @@
+import { describe, expect, mock, test } from "bun:test";
+import { buildAgentInstructions, createLocalTools, normalizeAgentModel } from "../../../src/agent.ts";
+import type { AgentFileOps, AgentRunResult } from "../../../src/agent.ts";
+import type { MegaPromptConfig } from "../../../src/mega-prompt.ts";
+import { runMegaInternal } from "../../../src/mcp.ts";
+import { createMockFS, createTempDir, cleanupTempDir, sseChatResponse } from "../../test-utils.ts";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { runMastraAgent } from "../../../src/agent.ts";
+
+function agentConfig(overrides: MegaPromptConfig["agent"] = {}): MegaPromptConfig {
+  return {
+    name: "agent-test",
+    main_prompt: "test",
+    sections: [],
+    _config_dir: "/repo",
+    agent: overrides,
+  };
+}
+
+function asAgentFS(fs: ReturnType<typeof createMockFS>): AgentFileOps {
+  return {
+    readFile: (path) => fs.readFile(path),
+    writeFile: (path, content) => fs.writeFile(path, content),
+    mkdir: (path) => fs.mkdir(path),
+  };
+}
+
+describe("agent configuration", () => {
+  test("normalizes provider and model identifiers for Mastra", () => {
+    expect(normalizeAgentModel("z-ai/glm-5.3-flash", "openrouter")).toBe("openrouter/z-ai/glm-5.3-flash");
+    expect(normalizeAgentModel("openrouter/z-ai/glm-5.3-flash", "openrouter")).toBe("openrouter/z-ai/glm-5.3-flash");
+    expect(normalizeAgentModel("anthropic/claude-sonnet", undefined)).toBe("anthropic/claude-sonnet");
+    expect(() => normalizeAgentModel("claude-sonnet", undefined)).toThrow();
+  });
+
+  test("instructions explain that bundled files should be used before file tools", () => {
+    const withDefaults = buildAgentInstructions(undefined);
+    expect(withDefaults).toContain('<file path="...">');
+    expect(withDefaults).toContain("selected input bundle");
+    expect(withDefaults).not.toContain("selected repository bundle");
+    expect(withDefaults).toContain("do not call read merely to retrieve a file that is already shown");
+    expect(withDefaults).toContain("If the read tool is unavailable, do not try to read these files again");
+    expect(withDefaults).toContain("If write or edit tools are unavailable and the task asks you to create or modify files");
+    expect(withDefaults).toContain("using unified diff syntax");
+    expect(withDefaults).toContain("truncated content");
+
+    const withCustom = buildAgentInstructions({ instructions: "Ship the feature end to end." });
+    expect(withCustom).toContain("Ship the feature end to end.");
+    expect(withCustom).toContain("do not call read merely to retrieve a file that is already shown");
+    expect(withCustom).toContain("If the read tool is unavailable, do not try to read these files again");
+    expect(withCustom).toContain("If write or edit tools are unavailable and the task asks you to create or modify files");
+  });
+
+  test("omits the file-path note when no file tool is enabled", () => {
+    const bashOnly = buildAgentInstructions({ tools: { read: { enabled: false }, bash: { enabled: true } } });
+    expect(bashOnly).not.toContain("<file path");
+  });
+});
+
+describe("agent local tools", () => {
+  test("exposes the standard read, bash, edit, and write tool contract", async () => {
+    const fs = createMockFS({ "/repo/src/main.ts": "before\nsecond\n" });
+    const spawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("feature acceptance passed"),
+      stderr: new TextEncoder().encode(""),
+    }));
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({
+        tools: {
+          read: { enabled: true },
+          bash: { enabled: true, require_approval: false },
+          edit: { enabled: true, require_approval: false },
+          write: { enabled: true, require_approval: false },
+        },
+      }),
+      fileOps: asAgentFS(fs),
+      spawnSync: spawn as any,
+    });
+
+    expect(Object.keys(tools).sort()).toEqual(["bash", "edit", "read", "write"]);
+    const read = await tools.read.execute({ path: "src/main.ts", offset: 2, limit: 1 }, {} as any);
+    expect(read.content).toBe("second");
+    await tools.edit.execute({ path: "src/main.ts", edits: [{ oldText: "before", newText: "after" }] }, {} as any);
+    await tools.write.execute({ path: "src/new.ts", content: "export const value = 1;" }, {} as any);
+    const command = await tools.bash.execute({ command: "node --version" }, {} as any);
+    expect(command.stdout).toBe("feature acceptance passed");
+    expect(spawn).toHaveBeenCalledWith(["bash", "-lc", "node --version"], expect.objectContaining({ cwd: "/repo" }));
+    expect(fs.readFile("/repo/src/main.ts")).toContain("after");
+    expect(fs.readFile("/repo/src/new.ts")).toContain("value = 1");
+  });
+
+  test("read, write, and edit have full filesystem access, matching pi", async () => {
+    const fs = createMockFS({ "/repo/src/main.ts": "export const main = true;", "/secret.txt": "top secret" });
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({ tools: { read: { enabled: true }, write: { enabled: true, require_approval: false } } }),
+      fileOps: asAgentFS(fs),
+    });
+
+    const read = await tools.read.execute({ path: "src/main.ts" }, {} as any);
+    expect(read.content).toContain("main = true");
+    expect(read.path).toBe("src/main.ts");
+
+    // No root containment: paths outside the config directory are readable/writable, as in pi.
+    const outside = await tools.read.execute({ path: "../secret.txt" }, {} as any);
+    expect(outside.content).toBe("top secret");
+    await tools.write.execute({ path: "/tmp/mega-agent-full-access-test.txt", content: "anywhere" }, {} as any);
+    expect(fs.readFile("/tmp/mega-agent-full-access-test.txt")).toBe("anywhere");
+  });
+
+  test("write and command tools are disabled unless explicitly enabled", () => {
+    const fs = createMockFS({ "/repo/src/main.ts": "before" });
+    const tools = createLocalTools({ prompt: "", model: "openrouter/test", config: agentConfig(), fileOps: asAgentFS(fs) });
+    expect(tools.write).toBeUndefined();
+    expect(tools.bash).toBeUndefined();
+    expect(tools.edit).toBeUndefined();
+  });
+
+  test("bash executes any command, matching pi, with full environment inheritance", async () => {
+    const fs = createMockFS({ "/repo/src/main.ts": "before" });
+    const spawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("tests passed"),
+      stderr: new TextEncoder().encode(""),
+    }));
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({
+        tools: {
+          bash: { enabled: true, require_approval: false },
+        },
+      }),
+      fileOps: asAgentFS(fs),
+      spawnSync: spawn as any,
+    });
+
+    const commandResult = await tools.bash.execute({ command: "bun test" }, {} as any);
+    expect(commandResult.stdout).toBe("tests passed");
+    expect(spawn).toHaveBeenCalledWith(["bash", "-lc", "bun test"], expect.objectContaining({ env: expect.objectContaining({ PATH: process.env.PATH }) }));
+  });
+});
+
+test("agent submission saves the bundle before invoking the runner", async () => {
+  const outputDir = createTempDir("mega-agent-integration-");
+  try {
+    const fs = createMockFS({
+      "/repo/config.json": JSON.stringify({
+        name: "agent integration",
+        main_prompt: "Inspect the supplied code.",
+        sections: [{ tag: "source", type: "single", path: "main.ts" }],
+        submission: { mode: "agent", provider: "openrouter", models: ["test/model"], interactive: false },
+      }),
+      "/repo/main.ts": "export const value = 1;",
+    });
+    let sawBundle = false;
+    const runner = mock(async (): Promise<AgentRunResult> => {
+      sawBundle = readdirSync(outputDir).some(name => name.startsWith("mega-prompt-") && name.endsWith(".txt"));
+      return { status: "completed", text: "agent response", toolCalls: [], toolResults: [], steps: [], usage: { inputTokens: 10, outputTokens: 4 } };
+    });
+
+    const result = await runMegaInternal(
+      { config: "/repo/config.json", mode: "agent", outputDir, noZdr: false },
+      fs,
+      undefined,
+      async () => new Response("{}"),
+      runner
+    );
+
+    expect(result.success).toBe(true);
+    expect(sawBundle).toBe(true);
+    expect(result.responseFiles).toHaveLength(1);
+    expect(readFileSync(result.responseFiles![0], "utf-8")).toBe("agent response");
+    expect(result.outputFiles?.some(file => file.endsWith("_agent.json"))).toBe(true);
+  } finally {
+    cleanupTempDir(outputDir);
+  }
+});
+
+test("agent mode uses a configured local endpoint for a tool continuation", async () => {
+  // No real socket: the underlying HTTP transport is injected via AgentRunnerInput.fetch,
+  // the DI seam resolveProviderModel() threads down to the AI SDK provider's `fetch` option.
+  const root = createTempDir("mega-agent-endpoint-");
+  const previous = process.env.TEST_AGENT_KEY;
+  process.env.TEST_AGENT_KEY = "test-key";
+  let calls = 0;
+  const mockFetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (!url.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
+    calls++;
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const hasToolResult = body.messages.some((message: any) => message.role === "tool");
+    return hasToolResult
+      ? sseChatResponse([
+          { choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        ])
+      : sseChatResponse([
+          { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "read", arguments: '{"path":"index.js"}' } }] }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+        ]);
+  });
+  try {
+    writeFileSync(`${root}/index.js`, "export default 1;\n");
+    const result = await runMastraAgent({
+      prompt: "Read index.js, then finish.",
+      model: "openrouter/test-model",
+      reasoning: null,
+      config: agentConfig({
+        tools: { read: { enabled: true } },
+      }),
+      providerConfig: {
+        endpoint: "http://127.0.0.1:1/v1/chat/completions",
+        api_key_env: "TEST_AGENT_KEY",
+      },
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+    expect(result.status).toBe("completed");
+    expect(result.text).toBe("done");
+    expect(calls).toBe(2);
+  } finally {
+    cleanupTempDir(root);
+    if (previous === undefined) delete process.env.TEST_AGENT_KEY;
+    else process.env.TEST_AGENT_KEY = previous;
+  }
+});

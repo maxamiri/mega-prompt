@@ -358,6 +358,32 @@ export const SAMPLE_CHAT_RESPONSE = {
   usage: { prompt_tokens: 10, completion_tokens: 5 },
 };
 
+/** A real OpenAI-compatible SSE response (`text/event-stream`, `data: {...}\n\n` events,
+ * terminated by `data: [DONE]`), for tests that exercise Mastra's streaming generation
+ * path (Agent.stream(), used by runMastraAgent for both completion and agent mode). */
+export function sseChatResponse(events: Array<Record<string, unknown>>): Response {
+  const body = events.map(e => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+/** Converts a non-streaming OpenAI-shaped chat completion body (SAMPLE_CHAT_RESPONSE's
+ * shape: a single choices[0].message) into a minimal one-delta SSE stream, so existing
+ * non-streaming fixtures can drive the real streaming generation path in tests. */
+export function sseFromChatCompletion(body: {
+  choices: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string } }>;
+  usage?: Record<string, unknown>;
+}): Response {
+  const message = body.choices?.[0]?.message ?? {};
+  const delta: Record<string, unknown> = {};
+  if (message.content) delta.content = message.content;
+  if (message.reasoning_content) delta.reasoning_content = message.reasoning_content;
+  if (message.reasoning) delta.reasoning_content = message.reasoning;
+  return sseChatResponse([
+    { choices: [{ index: 0, delta, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: body.usage },
+  ]);
+}
+
 // ============================================================================
 // Assertion Helpers
 // ============================================================================

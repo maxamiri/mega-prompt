@@ -1,5 +1,5 @@
 import { test, expect, describe, mock } from "bun:test";
-import { apiFetch, authHeaders, parseOpenAIResponse } from "../../../src/providers/http.ts";
+import { apiFetch, authHeaders } from "../../../src/providers/http.ts";
 import type { ProviderConfig } from "../../../src/mega-prompt.ts";
 import { createMockResponse } from "../../test-utils.ts";
 
@@ -100,61 +100,5 @@ describe("providers/http - authHeaders", () => {
     };
     const headers = authHeaders(config);
     expect(headers.Authorization).toBeUndefined();
-  });
-});
-
-describe("providers/http - parseOpenAIResponse", () => {
-  test("parses standard OpenAI response", () => {
-    const response = {
-      choices: [{ message: { content: "Hello, world!" } }],
-    };
-    const result = parseOpenAIResponse(response);
-    expect(result.content).toBe("Hello, world!");
-    expect(result.reasoning).toBe("");
-  });
-
-  test("parses response with reasoning_content", () => {
-    const response = {
-      choices: [{ message: { content: "Answer", reasoning_content: "Thinking process" } }],
-    };
-    const result = parseOpenAIResponse(response);
-    expect(result.content).toBe("Answer");
-    expect(result.reasoning).toBe("Thinking process");
-  });
-
-  test("parses response with reasoning field", () => {
-    const response = {
-      choices: [{ message: { content: "Answer", reasoning: "Reasoning trace" } }],
-    };
-    const result = parseOpenAIResponse(response);
-    expect(result.content).toBe("Answer");
-    expect(result.reasoning).toBe("Reasoning trace");
-  });
-
-  test("parses Anthropic-style content array", () => {
-    const response = {
-      content: [
-        { type: "text", text: "Part 1" },
-        { type: "thinking", thinking: "Reasoning" },
-        { type: "text", text: "Part 2" },
-      ],
-    };
-    const result = parseOpenAIResponse(response);
-    // trim() removes trailing newlines
-    expect(result.content).toBe("Part 1\nPart 2");
-    expect(result.reasoning).toBe("Reasoning");
-  });
-
-  test("handles empty response gracefully", () => {
-    const response = {};
-    const result = parseOpenAIResponse(response);
-    expect(result.content).toBe("");
-    expect(result.reasoning).toBe("");
-  });
-
-  test("handles missing choices gracefully", () => {
-    const response = { choices: [] };
-    const result = parseOpenAIResponse(response);
-    expect(result.content).toBe("");
   });
 });

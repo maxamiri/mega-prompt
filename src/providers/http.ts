@@ -16,17 +16,6 @@ export interface ProviderRequest {
   routingProvider?: string | null;
 }
 
-export interface PreparedRequest {
-  endpoint: string;
-  headers: Record<string, string>;
-  payload: Record<string, unknown>;
-}
-
-export interface ParsedResponse {
-  content: string;
-  reasoning: string;
-}
-
 export interface FetchFn {
   (url: string | URL, init?: RequestInit): Promise<Response>;
 }
@@ -56,23 +45,4 @@ export function authHeaders(config: ProviderConfig): Record<string, string> {
   }
   if (config.anthropic_version) headers["anthropic-version"] = config.anthropic_version;
   return headers;
-}
-
-export function parseOpenAIResponse(json: Record<string, unknown>): ParsedResponse {
-  const rawContent = json.content;
-  if (Array.isArray(rawContent)) {
-    let content = "";
-    let reasoning = "";
-    for (const block of rawContent as Array<Record<string, unknown>>) {
-      if (block.type === "text") content += `${String(block.text ?? "")}\n`;
-      if (block.type === "thinking") reasoning += `${String(block.thinking ?? "")}\n`;
-    }
-    return { content: content.trim(), reasoning: reasoning.trim() };
-  }
-  const choices = (json.choices ?? [{}]) as Array<Record<string, unknown>>;
-  const message = (choices[0]?.message ?? {}) as Record<string, unknown>;
-  return {
-    content: String(message.content ?? rawContent ?? ""),
-    reasoning: String(message.reasoning_content ?? message.reasoning ?? ""),
-  };
 }

@@ -17,6 +17,27 @@ The JSON config defines:
 - optional cleanup/redaction rules;
 - the provider and models to submit to.
 
+Submission has two modes, both run through [Mastra](https://mastra.ai/): a
+`completion` mode (the default) that sends the bundle and returns the model's
+reply, and an `agent` mode that additionally gives the model `read`, `bash`,
+`edit`, and `write` tools so it can act on the repository — inspecting files
+beyond the bundle, running commands, and making edits — before returning.
+Tool calling is opt-in per tool and gated by approval by default; see
+[Sending a bundle to an LLM](#sending-a-bundle-to-an-llm).
+
+`mega-prompt` builds on a few external projects rather than reimplementing
+their concerns: [Mastra](https://mastra.ai/) supplies the agent loop, tool
+orchestration, and streaming for both submission modes; [Vercel's AI
+SDK](https://ai-sdk.dev/) (`@ai-sdk/anthropic`, `@ai-sdk/openai-compatible`)
+supplies the model connections Mastra runs — the native Anthropic Messages API
+and an OpenAI-compatible client covering OpenRouter, OpenAI, Google, Ollama,
+and custom endpoints; [Zod](https://zod.dev/) defines and validates the
+agent-mode tool schemas; and [Bun](https://bun.sh/) is the runtime, package
+manager, test runner, and bundler. Optional document conversion shells out to
+[Pandoc](https://pandoc.org/) when a `convert` block requests it (see
+[Optional document conversion](#optional-document-conversion)) — everything
+else in the assembly pipeline is plain TypeScript with no dependency.
+
 Command sections can invoke local applications or helper programs that fetch
 additional context from databases, APIs, repositories, or other systems. This
 is RAG-like rather than conventional vector-based RAG: source selection is
@@ -78,8 +99,17 @@ The main implementation is organized as follows:
   `assemblePrompt`.
 - `src/cli.ts` provides the command-line interface and writes prompt bundles.
 - `src/submit.ts` and `src/interactive.ts` handle provider loading, model
-  selection, submission, retries, context checks, and usage reporting.
-- `src/providers/` contains the provider-adapter interface and OpenRouter,
+  selection, ZDR/context-window checks, usage reporting, and dispatch into the
+  shared Mastra runner for both completion and agent mode.
+- `src/agent.ts` provides the shared Mastra runner (used by both submission
+  modes — with tools for agent mode, without for completion mode) and a
+  guarded registry of pi-compatible `read`, `bash`, `edit`, and `write` tools.
+- `src/model-resolution.ts` resolves a `providers.json` entry into a real AI
+  SDK model Mastra can run — Anthropic-native or OpenAI-compatible, with an
+  injectable `fetch` and the idle-timeout wrapper used for streaming.
+- `src/providers/` contains the provider-adapter interface used for model
+  listing, ZDR-eligible-model lookup, and OpenRouter upstream routing (not
+  generation, which goes through `model-resolution.ts`) across OpenRouter,
   OpenAI-compatible, and Anthropic implementations. Provider names and
   adapter names are resolved case-insensitively; unknown adapters fall back to
   the OpenAI-compatible implementation.
@@ -88,9 +118,9 @@ The main implementation is organized as follows:
 
 The public library surface is emitted by `tsc` into `dist/` with JavaScript and
 declaration files. The package exposes `mega-prompt` and `mega-prompt-mcp`
-executables through the `bin` entries in `package.json`. The project has no
-runtime npm dependencies; Bun supplies the runtime, HTTP client, and process
-execution APIs.
+executables through the `bin` entries in `package.json`. Runtime dependencies
+are `@mastra/core`, `@ai-sdk/anthropic`, `@ai-sdk/openai-compatible`, and
+`zod`; Bun supplies the runtime, HTTP client, and process execution APIs.
 
 The test suite is offline by default and uses mocked HTTP, filesystem, prompt,
 and process boundaries. Provider smoke-test configurations under `test/` are
@@ -161,6 +191,14 @@ Both tools accept the same arguments:
 | `outputDir` | string | No | Override output directory for bundle and responses |
 | `known` | string | No | Enable the `<known>` block with this path as its body, overriding the config |
 | `noKnown` | boolean | No | Disable the `<known>` block even if the config enables it |
+
+Since a submission call can run for several minutes, a `tools/call` request
+that includes the standard MCP `_meta.progressToken` field receives
+`notifications/progress` heartbeats on stdout while generation is in
+progress (throttled to roughly once per second or every ~500 characters
+streamed), so a client watching the call sees it's still alive before the
+final response arrives. A request without `_meta.progressToken` behaves as
+before — a single blocking call with no intermediate notifications.
 
 ### Example: Using mega via MCP
 
@@ -246,11 +284,99 @@ const response = await server.handleRequest({
 
 Set `"dryRun": true` to assemble the bundle without submitting to any LLM. Both tools will return the bundle file path. This is useful for inspection or when you only need the assembled prompt.
 
+## Config reference
+
+Every configuration is a single JSON object with these top-level fields:
+
+| Field | Required | Description |
+|---|---|---|
+| `name` | yes | Human-readable label for the configuration. |
+| `main_prompt` | yes | The instructions and output contract for the recipient. |
+| `sections` | yes | Ordered list of context sections to bundle. |
+| `output_instruction` | no | Task-specific output requirement appended to the `[BUNDLE INSTRUCTIONS]` preamble. |
+| `sanitization` | no | Ordered regex redactions applied to the finished bundle. |
+| `max_file_chars` | no | Global per-file character cap (default 200,000). |
+| `inject_section_roles` | no | Prepend a `[SECTIONS]` block listing each section and its `impact`. |
+| `output_dir` | no | Where bundles and replies are written (default `output`). |
+| `submission` | no | Submission settings; omit for assembly only. |
+| `agent` | no | Agent-mode instructions, step budget, and tool permissions. |
+| `converters` | no | Custom document-converter command templates. |
+| `known` | no | Already-settled context the recipient should not re-litigate. |
+
+Input paths and command working directories resolve relative to the **config
+file's directory**, so a configuration stays portable across checkouts and
+machines. A relative `output_dir` resolves from the process's current working
+directory instead.
+
+### Fields shared by every section
+
+Beyond the per-type fields in [Section types](#section-types), each entry in
+`sections` accepts:
+
+| Field | Description |
+|---|---|
+| `tag` | Unique identifier; used by `--include`/`--exclude` and as the XML wrapper name. |
+| `impact` | Free-text description of the section's role, shown by `--list-sections`. |
+| `default` | Whether the section is included when no `--include` is given (default `true`). |
+| `max_file_chars` | Per-section override of the global character cap. |
+| `timeout` | Seconds allowed for a `command` section or a `convert` block (default 120). |
+| `env` | Extra environment variables for a `command` section or `convert` block. |
+| `convert` | Transcode `single`/`files`/`glob` inputs before injection (see below). |
+
+A `convert` block accepts `engine`, `from` (inferred from the file extension
+when omitted), `to` (default `markdown`), `args`, `fallback` (`error` or
+`raw`), `timeout`, and `env`.
+
+### The `submission` block
+
+| Key | Description |
+|---|---|
+| `mode` | `completion` (default) or `agent`. |
+| `provider` | Name of an entry in `providers.json`. |
+| `models` | Model IDs to submit to; omit for interactive selection. |
+| `reasoning` | `none`, `low`, `medium`, or `high` (default `high`). |
+| `interactive` | Allow interactive model selection when `models` is absent. |
+| `enforce_zdr` | Require zero-data-retention endpoints; defaults to the provider's setting. |
+| `min_provider_uptime` | Minimum OpenRouter upstream uptime, in percent (default 90). |
+| `request_timeout` | Idle timeout in seconds (default 900); see [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm). |
+| `default_models` / `default_reasoning` | Fallbacks used when `models` / `reasoning` are absent. |
+| `api_key_env` / `endpoint` / `models_endpoint` | Inline provider settings, usable without a `providers.json` entry. |
+
+Model IDs resolve in this order: `--models` on the command line, then
+`submission.models` (or `default_models`), then interactive selection on a TTY.
+IDs are fuzzy-matched against the provider's live model list, so a partial name
+resolves to a full ID.
+
+### The `agent` block
+
+Used when `submission.mode` is `agent`:
+
+| Key | Description |
+|---|---|
+| `instructions` | Extra guidance, appended to (not replacing) mega-prompt's own tool guidance. |
+| `max_steps` | Maximum agent steps before the run stops (default 100). |
+| `tools` | Per-tool settings for `read`, `bash`, `edit`, and `write`. |
+
+Each tool entry accepts `enabled`, `require_approval`, and the `max_file_chars`,
+`timeout`, and `env` limits that apply to it. `read` is enabled by default; the
+others are off until enabled and require approval unless `require_approval` is
+set to `false`. See [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm)
+for the security implications.
+
 ## How a prompt is built
 
-The tool starts with `main_prompt`, then appends the selected sections in the
-order they appear in `sections`. Each section is wrapped in a tag such as
-`<source>...</source>`. Paths are resolved relative to the JSON config file.
+The tool starts with `main_prompt`, adds a `[BUNDLE INSTRUCTIONS]` preamble,
+then appends the selected sections in the order they appear in `sections`.
+The preamble tells the recipient that the following text is a selected,
+preassembled input snapshot, explains the `<tag>` and `<file path="...">`
+wrappers, and says not to reread bundled files with tools unless content is
+missing, truncated, or needs post-edit verification. If the `read` tool is
+unavailable, it explicitly says not to try to read the files again because they
+are already included. If `write` or `edit` is unavailable for a file-change
+task, it tells the recipient to describe the proposed changes using unified diff
+syntax rather than claim the files were changed. Each section is wrapped in a
+tag such as `<source>...</source>`. Paths are resolved relative to the JSON
+config file.
 
 ```json
 {
@@ -406,6 +532,7 @@ Submission is optional. Add a `submission` block to the config:
 ```json
 {
   "submission": {
+    "mode": "completion",
     "provider": "openrouter",
     "models": ["some-model-id"],
     "reasoning": "none",
@@ -414,22 +541,95 @@ Submission is optional. Add a `submission` block to the config:
 }
 ```
 
+Both `completion` and `agent` mode run through Mastra: completion mode runs a
+Mastra agent with no tools registered (a single-step, one-shot generation),
+and agent mode runs the same Mastra agent with the configured local tools
+enabled. The default `mode` is `completion`. Set `mode` to `agent` to let the
+agent use the configured local tools after the bundle has been assembled and
+saved:
+
+```json
+{
+  "submission": {
+    "mode": "agent",
+    "provider": "openrouter",
+    "models": ["z-ai/glm-5.3-flash"],
+    "reasoning": "medium",
+    "interactive": false
+  },
+  "agent": {
+    "instructions": "Inspect files before editing and run relevant tests after changes.",
+    "max_steps": 20,
+    "tools": {
+      "read": { "enabled": true },
+      "edit": { "enabled": true, "require_approval": true },
+      "write": { "enabled": true, "require_approval": true },
+      "bash": {
+        "enabled": true,
+        "require_approval": true
+      }
+    }
+  }
+}
+```
+
+Agent model names use Mastra's `provider/model` format. When `provider` is set,
+mega-prompt prefixes an unqualified configured model, so the example resolves
+to `openrouter/z-ai/glm-5.3-flash`. Agent runs are sequential when
+mutating tools are enabled; multiple concurrent agents must not edit the same
+working tree.
+
+The agent-mode tool contract follows pi: `read`, `bash`, `edit`, and `write`.
+`read` is enabled by default; the other tools require explicit enablement and
+require approval by default. As in pi, these tools are **not sandboxed**: once
+a tool is enabled, it has full access to the filesystem and can run any bash
+command with the full inherited environment — there is no root containment,
+path restriction, or command allowlist. `require_approval` (the default for
+`edit`, `write`, and `bash`) is the only gate: in an interactive terminal the
+user is prompted to approve each mutating tool call, and in non-interactive
+mode an approval-required tool returns a pending result instead of executing.
+Only enable `write`/`edit`/`bash`, and only disable approval, for configs and
+models you trust — see [`AGENTS.md`](AGENTS.md) and pi's sandbox extension if
+you need OS-level containment instead.
+
+Every file included in the assembled prompt is wrapped as `<file path="...">`,
+where `path` is relative to the config directory — the same root the file
+tools resolve against. The agent's instructions always tell the model to use
+that path directly with `read`/`write`/`edit` rather than guessing a path or
+searching the filesystem, even when `agent.instructions` is overridden in
+config (the override is appended to, not a replacement for, that guidance).
+
 If `models` is omitted in an interactive terminal, the tool can fetch and let
-you choose from the provider's model list. Multiple models are submitted in
-parallel. `default_models` can provide a fallback model list, and the default
-reasoning level is `high` unless overridden by `reasoning`, the provider, or
-the CLI. Models and providers can also be overridden from the command line.
+you choose from the provider's model list. In completion mode, multiple models
+are submitted in parallel; agent mode runs them sequentially. `default_models`
+can provide a fallback model list, and the default reasoning level is `high`
+unless overridden by `reasoning`, the provider, or the CLI. Models and
+providers can also be overridden from the command line.
 
 `enforce_zdr` defaults to the provider's setting; OpenRouter enables it by
 default in the supplied `providers.json`. Set `enforce_zdr` to `false` or use
-`--no-zdr` when ZDR is not required. `min_provider_uptime` controls the
-minimum OpenRouter upstream uptime threshold and defaults to 90 percent.
-`request_timeout` sets the API request timeout in seconds and defaults to 900
-(15 minutes).
+`--no-zdr` when ZDR is not required. ZDR enforcement applies the same way in
+both modes. `min_provider_uptime` controls the minimum OpenRouter upstream
+uptime threshold and defaults to 90 percent.
+
+Both modes stream the model's response rather than waiting for one blocking
+call, so a generation can run for several minutes without being killed by an
+intermediary that treats a quiet non-streaming connection as dead — as long
+as the provider keeps sending chunks, the request keeps running. `request_timeout`
+(seconds, default 900) is an **idle** timeout under streaming: it resets on
+every chunk received and only fires if the connection goes quiet for that
+long, not after a fixed total duration. This is a behavior change from
+mega-prompt v1, where `request_timeout` was a total-call deadline on a single
+non-streaming request.
 
 Provider definitions live in [`providers.json`](providers.json), or in a file
-passed with `--provider-file`. Built-in adapters cover OpenRouter, OpenAI,
-Google, Ollama, Anthropic, and generic OpenAI-compatible endpoints.
+passed with `--provider-file`. `providers.json` entries cover OpenRouter,
+OpenAI, Google, Ollama, Anthropic, and generic OpenAI-compatible endpoints —
+model listing, ZDR-eligible-model lookup, and OpenRouter upstream routing are
+resolved from these definitions, while the generation request itself goes
+through Mastra: an Anthropic-native model for `"adapter": "anthropic"`, and an
+OpenAI-compatible model (carrying OpenRouter's ZDR/routing/reasoning request
+fields when applicable) for everything else.
 
 The provider configuration controls endpoint URLs, authentication, model-list
 support, reasoning support, context limits, and (where available) OpenRouter
@@ -438,6 +638,21 @@ include `auth_header`, `anthropic_version`, `default_max_tokens`, and
 `settings`. OpenRouter settings include `zdr` and `routing`; OpenAI-compatible
 providers can use `settings.reasoning_parameter: "reasoning_effort"` when the
 endpoint expects that wire format.
+
+The entries shipped in `providers.json`:
+
+| Provider | Endpoint | Auth env var | Capabilities |
+|---|---|---|---|
+| **OpenRouter** | `https://openrouter.ai/api/v1/chat/completions` | `OPENROUTER_API_KEY` | reasoning, ZDR, upstream routing, context-length checks, model sorting (intelligence / price) |
+| **OpenAI** | `https://api.openai.com/v1/chat/completions` | `OPENAI_API_KEY` | reasoning, model listing |
+| **Anthropic** | `https://api.anthropic.com/v1/messages` | `ANTHROPIC_API_KEY` | `x-api-key` auth, Messages API, `max_tokens` required, model listing |
+| **Google** | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `GOOGLE_API_KEY` | OpenAI-compatible mode, no model listing |
+| **Ollama** | `http://localhost:11434/v1/chat/completions` | none (local) | local models, model listing |
+| **custom_openai_compatible** | user-supplied | `LLM_API_KEY` | template for any OpenAI-compatible endpoint |
+
+Adding a provider needs no code change: add an entry to `providers.json`, or
+pass a different file with `--provider-file`. An unknown `adapter` falls back
+to the OpenAI-compatible implementation.
 
 ## CLI
 
@@ -450,6 +665,7 @@ endpoint expects that wire format.
 | `--provider` | Override the configured provider. |
 | `--models` | Comma-separated model IDs to submit to. |
 | `--reasoning` | Set reasoning level: `none`, `low`, `medium`, or `high` (default `high`). |
+| `--mode` | Execution mode: `completion` or `agent`. |
 | `--no-zdr` | Disable ZDR enforcement where supported. |
 | `--show-models` | Fetch and display models for a provider. |
 | `--sort` | Sort models by `intelligence`, `price`, or `alphabetical`; intelligence and price require provider support, while alphabetical is always available. |
@@ -491,13 +707,20 @@ input paths, which are resolved from the config file's directory:
 - `mega-prompt-{timestamp}.txt` — the assembled prompt bundle;
 - `mega-reply-{model}-{reasoning}-{timestamp}.txt` — an LLM response;
 - `mega-reply-{model}-{reasoning}-{timestamp}_think.txt` — a returned reasoning trace, if present;
+- `mega-reply-{model}-{reasoning}-{timestamp}_agent.json` — agent tool calls, results, steps, and usage;
 - `mega-reply-{model}-{reasoning}-{timestamp}_debug.txt` — failure details when a request fails.
 
 The timestamp format is ISO-like UTC time with colons and periods replaced by
-hyphens, for example `2026-08-21T22-45-44`. Requests retry once for transient
-network errors, HTTP 429, HTTP 5xx responses, empty successful bodies, or JSON
-parse failures. Token/cost reporting uses the provider's per-token pricing
-metadata; unknown pricing is reported as zero.
+hyphens, for example `2026-08-21T22-45-44`.
+
+A failed generation is not retried: the error surfaces immediately and is
+written to `{base_name}_debug.txt`, including the HTTP status and raw response
+body when the provider supplied one. Preflight failures — a missing API key, an
+unknown provider, no resolvable model, or a rejected context-length or ZDR
+check — are reported without creating a debug file.
+
+Token/cost reporting uses the provider's per-token pricing metadata; unknown
+pricing is reported as zero.
 
 ## Scope and current behavior
 
@@ -510,8 +733,20 @@ JSON config → collect files and external command outputs
 ```
 
 It also does additional submission management: model discovery and fuzzy
-matching, context-window checks, token/cost reporting, retries, ZDR checks,
-and OpenRouter upstream routing.
+matching, context-window checks, token/cost reporting, ZDR checks, and
+OpenRouter upstream routing.
+
+Both completion and agent mode delegate model communication to Mastra, which
+also drives agent mode's tool loop; mega-prompt keeps local tool permissions
+and repository path checks itself. Completion mode is a Mastra agent run with
+no tools registered; agent mode is the same runner with the configured local
+tools enabled. Both stream their response and apply an idle (not total-call)
+timeout — see "Sending a bundle to an LLM" above. Provider-specific request
+drivers are used only for model listing, ZDR-eligible-model lookup, and
+OpenRouter upstream routing now, not for the generation request itself; the
+per-request retry-on-5xx loop the original provider drivers had was dropped
+in that move; a failed generation surfaces immediately with a saved debug
+file rather than retrying automatically.
 
 The main capability not currently present is a richer, composable filtering
 system. Existing `sanitization` rules handle regex-based cleanup/redaction of
@@ -519,3 +754,28 @@ the final bundle, while custom `command` sections can implement specialized
 transformations and source retrieval externally. There is also no built-in
 embedding index, semantic ranking, prompt templating, or structured
 post-processing of model responses.
+
+## Limitations
+
+- `mega-prompt` does not semantically discover or rank context. A person or an
+  external agent must create and maintain the configuration. Command sections
+  can delegate retrieval to local applications, but those applications and
+  their credentials stay outside the tool's control.
+- Command sections, document converters, and agent-mode tools run local
+  processes without a sandbox. Review unfamiliar configurations before running
+  them, especially when they reach external systems or return sensitive data.
+- Token savings are not automatic. An over-inclusive bundle can cost more input
+  than agent-led discovery would.
+- Sanitization is regex-only; context-dependent redactions need a custom helper.
+- Each run sends a single user message. There is no multi-turn conversation
+  state across runs, though agent mode does loop over tool calls within one run.
+- A failed generation is not retried automatically.
+
+## Further documentation
+
+- [`docs/TEST.md`](docs/TEST.md) — the offline test suite and the live provider
+  smoke tests.
+- [`helpers/README.md`](helpers/README.md) — bundled converters and command
+  helpers, including `bib_summaries.ts` for literature-aware review bundles.
+- [`AGENTS.md`](AGENTS.md) — working agreements for agents changing this repo.
+- [`CHANGELOG.md`](CHANGELOG.md) — release history.

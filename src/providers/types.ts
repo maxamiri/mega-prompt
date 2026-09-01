@@ -16,26 +16,15 @@ export interface ProviderRequest {
   routingProvider?: string | null;
 }
 
-export interface PreparedRequest {
-  endpoint: string;
-  headers: Record<string, string>;
-  payload: Record<string, unknown>;
-}
-
-export interface ParsedResponse {
-  content: string;
-  reasoning: string;
-}
-
 export interface FetchFn {
   (url: string | URL, init?: RequestInit): Promise<Response>;
 }
 
+/** Model-listing / ZDR-eligibility / subprovider-lookup only. Generation requests go
+ * through Mastra model resolution (src/model-resolution.ts), not through adapters. */
 export interface ProviderAdapter {
   readonly name: string;
   fetchModels(config: ProviderConfig): Promise<ProviderModel[]>;
   fetchZdrModelIds(config: ProviderConfig): Promise<Set<string> | null>;
   fetchBestSubprovider(config: ProviderConfig, modelId: string, minUptime?: number): Promise<string | null>;
-  prepareRequest(config: ProviderConfig, request: ProviderRequest): PreparedRequest;
-  parseResponse(json: Record<string, unknown>): ParsedResponse;
 }

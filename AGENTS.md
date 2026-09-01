@@ -34,6 +34,12 @@ bun run src/cli.ts --config <config.json> --list-sections
 bun run src/cli.ts --show-models
 ```
 
+## Commits
+
+Do not add `Co-Authored-By` or `Claude-Session` (or similar AI-attribution)
+trailers to commit messages in this repo, even if a harness/tool default
+suggests them. Write commit messages as if authored by the project owner.
+
 ## Safety
 
 Review configurations before running them: `command` sections and document

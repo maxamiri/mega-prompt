@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
 import type { MegaPromptConfig, SubmissionConfig } from "./mega-prompt.js";
 import {
   ProviderConfig,
@@ -6,10 +8,18 @@ import {
   fetchZdrModelIds,
   fetchPricing,
   fetchBestSubprovider,
-  submitToApi,
   resolveProviderLib,
   displayProviderModels,
 } from "./submit.js";
+import {
+  agentHasMutatingTools,
+  normalizeAgentModel,
+  runMastraAgent,
+  saveAgentResult,
+  type AgentRunner,
+  type AgentRunResult,
+  type AgentToolEvent,
+} from "./agent.js";
 
 export type ModelSelection = [string, string | null];
 
@@ -18,6 +28,7 @@ interface SubmitArgs {
   provider?: string;
   reasoning?: string;
   noZdr: boolean;
+  mode?: "completion" | "agent";
 }
 
 type PromptFn = (prompt: string) => Promise<string>;
@@ -265,6 +276,116 @@ export function resolveSubmissionConfigLib(
   return result as [ProviderConfig, SubmissionConfig];
 }
 
+/** ZDR-enforcement decision, shared between completion mode's per-model fan-out
+ * (checkAndSubmitLib) and agent mode (handleAgentSubmissionLib) so both modes apply
+ * the same ZDR policy instead of agent mode silently ignoring it. */
+async function decideZdrEnforcement(
+  modelId: string,
+  provCfg: ProviderConfig,
+  subCfg: SubmissionConfig,
+  noZdrFlag: boolean,
+  zdrModels: Set<string> | null,
+  promptFn: PromptFn
+): Promise<{ enforceZdr: boolean; skip: boolean }> {
+  const supports = provCfg.supports ?? {};
+  const enforceZdrDefault = subCfg.enforce_zdr ?? Boolean(provCfg.settings?.zdr ?? true);
+  const interactiveDefault = subCfg.interactive ?? true;
+
+  if (!supports.zdr || !enforceZdrDefault) return { enforceZdr: false, skip: false };
+  if (zdrModels === null) return { enforceZdr: noZdrFlag ? false : enforceZdrDefault, skip: false };
+  if (zdrModels.has(modelId)) return { enforceZdr: enforceZdrDefault, skip: false };
+
+  console.log(`\n[Warning] '${modelId}' does not support ZDR.`);
+  if (noZdrFlag) {
+    console.log("  Proceeding without ZDR (--no-zdr).");
+    return { enforceZdr: false, skip: false };
+  }
+  if (isTTY() && interactiveDefault) {
+    const c = (await promptFn("  Submit without ZDR? (y/N): ")).toLowerCase();
+    if (c === "y" || c === "yes") return { enforceZdr: false, skip: false };
+    console.log(`  Skipping ${modelId}.`);
+    return { enforceZdr: enforceZdrDefault, skip: true };
+  }
+  console.log(`  Skipping ${modelId} (non-interactive).`);
+  return { enforceZdr: enforceZdrDefault, skip: true };
+}
+
+/** Runs one model through the shared Mastra runner (no tools: completion mode) and
+ * saves its output, mirroring what submitToApi used to do directly against the HTTP API. */
+async function runAndSaveGeneration(
+  prompt: string,
+  job: { modelId: string; reasoning: string | null; enforceZdr: boolean; routingProvider: string | null },
+  cfg: MegaPromptConfig,
+  provCfg: ProviderConfig,
+  subCfg: SubmissionConfig,
+  timestamp: string,
+  outputDir: string,
+  pricingMap: Map<string, [number, number]>,
+  fetchFn: typeof fetch | undefined,
+  agentRunner: AgentRunner,
+  onToken?: (modelId: string, text: string) => void
+): Promise<{ success: boolean; outputFiles: string[]; responsePath?: string; usage?: Record<string, unknown>; error?: string }> {
+  const provName = provCfg._name ?? "api";
+  const label = `[${job.modelId} @ ${provName}]`;
+  const reasoningStr = job.reasoning ?? "none";
+  const baseName = `mega-reply-${job.modelId.replace(/\//g, "-")}-${reasoningStr}-${timestamp}`;
+
+  let result: AgentRunResult;
+  try {
+    result = await agentRunner({
+      prompt,
+      model: job.modelId,
+      reasoning: job.reasoning,
+      config: cfg,
+      providerConfig: provCfg,
+      fetch: fetchFn,
+      toolsEnabled: false,
+      modelRequest: { enforceZdr: job.enforceZdr, reasoning: job.reasoning, routingProvider: job.routingProvider },
+      idleTimeoutSeconds: subCfg.request_timeout,
+      onToken: onToken ? (text) => onToken(job.modelId, text) : undefined,
+    });
+  } catch (e: any) {
+    // AI SDK request failures (AI_APICallError) carry the HTTP status/raw body separately
+    // from `.message`, which is often empty for a non-JSON error body — surface those too,
+    // matching the detail the retired submitToApi used to write to the debug file.
+    const message = e?.statusCode
+      ? `HTTP ${e.statusCode}${e.responseBody ? `\n\n${e.responseBody}` : e.message ? `\n\n${e.message}` : ""}`
+      : (e.message ?? String(e));
+    console.log(`${label} Error: ${message}`);
+    const debugPath = join(outputDir, `${baseName}_debug.txt`);
+    writeFileSync(debugPath, message);
+    console.log(`${label} Saved raw response to ${debugPath}`);
+    return { success: false, outputFiles: [debugPath], error: message };
+  }
+
+  const saved = saveAgentResult(result, job.modelId, job.reasoning, timestamp, outputDir);
+  if (saved.responseFiles.length > 0) console.log(`${label} Saved response to ${saved.responseFiles[0]}`);
+
+  const usage = (result.usage ?? {}) as Record<string, number>;
+  const promptTok = usage.promptTokens ?? usage.inputTokens ?? usage.prompt_tokens ?? usage.input_tokens;
+  const completTok = usage.completionTokens ?? usage.outputTokens ?? usage.completion_tokens ?? usage.output_tokens;
+  if (promptTok || completTok) {
+    const pt = promptTok ?? 0;
+    const ct = completTok ?? 0;
+    const [pinPrice, poutPrice] = pricingMap.get(job.modelId) ?? [0, 0];
+    const inCost = pt * pinPrice;
+    const outCost = ct * poutPrice;
+    const totalCost = inCost + outCost;
+    console.log(`\n${label} Token usage & cost:`);
+    console.log(`  Input  : ${pt.toLocaleString().padStart(10)} tokens  x $${pinPrice.toFixed(8)}  = $${inCost.toFixed(6)}`);
+    console.log(`  Output : ${ct.toLocaleString().padStart(10)} tokens  x $${poutPrice.toFixed(8)}  = $${outCost.toFixed(6)}`);
+    console.log(`  Total  : ${(pt + ct).toLocaleString().padStart(10)} tokens               = $${totalCost.toFixed(6)}`);
+  }
+
+  return {
+    success: result.status === "completed",
+    outputFiles: saved.outputFiles,
+    responsePath: saved.responseFiles[0],
+    usage: result.usage,
+    error: result.status !== "completed" ? `run did not complete (status: ${result.status})` : undefined,
+  };
+}
+
 // Library-friendly version that returns results instead of calling process.exit
 export interface CheckAndSubmitResult {
   submitted: number;
@@ -272,17 +393,22 @@ export interface CheckAndSubmitResult {
   errors: string[];
   outputFiles: string[];
   responseFiles: string[];
+  usage?: Record<string, unknown>;
 }
 
 export async function checkAndSubmitLib(
   prompt: string,
   selectedModels: ModelSelection[],
+  cfg: MegaPromptConfig,
   provCfg: ProviderConfig,
   subCfg: SubmissionConfig,
   timestamp: string,
   outputDir: string,
   noZdrFlag: boolean,
-  fetchFn?: typeof fetch
+  fetchFn?: typeof fetch,
+  agentRunner: AgentRunner = runMastraAgent,
+  promptFn: PromptFn = defaultPrompt,
+  onToken?: (modelId: string, text: string) => void
 ): Promise<CheckAndSubmitResult> {
   const supports = provCfg.supports ?? {};
   const zdrModels = supports.zdr ? await fetchZdrModelIds(provCfg, fetchFn) : null;
@@ -291,7 +417,6 @@ export async function checkAndSubmitLib(
   const pricingMap = fetchPricing(allModels);
 
   const estimatedTokens = Math.floor(prompt.length / 3.3);
-  const enforceZdrDefault = subCfg.enforce_zdr ?? Boolean(provCfg.settings?.zdr ?? true);
   const interactiveDefault = subCfg.interactive ?? true;
 
   interface Job {
@@ -332,38 +457,11 @@ export async function checkAndSubmitLib(
       }
     }
 
-    let skip = false;
-    let enforceZdr = enforceZdrDefault;
-    if (supports.zdr && enforceZdrDefault) {
-      if (zdrModels !== null) {
-        if (!zdrModels.has(modelId)) {
-          console.log(`\n[Warning] '${modelId}' does not support ZDR.`);
-          if (noZdrFlag) {
-            console.log("  Proceeding without ZDR (--no-zdr).");
-            enforceZdr = false;
-          } else if (isTTY() && interactiveDefault) {
-            const c = (await defaultPrompt("  Submit without ZDR? (y/N): ")).toLowerCase();
-            if (c === "y" || c === "yes") {
-              enforceZdr = false;
-            } else {
-              console.log(`  Skipping ${modelId}.`);
-              skipped.push(modelId);
-              skip = true;
-            }
-          } else {
-            console.log(`  Skipping ${modelId} (non-interactive).`);
-            skipped.push(modelId);
-            skip = true;
-          }
-        }
-      } else {
-        enforceZdr = noZdrFlag ? false : enforceZdrDefault;
-      }
-    } else {
-      enforceZdr = false;
+    const zdrDecision = await decideZdrEnforcement(modelId, provCfg, subCfg, noZdrFlag, zdrModels, promptFn);
+    if (zdrDecision.skip) {
+      skipped.push(modelId);
+      continue;
     }
-
-    if (skip) continue;
 
     let routingProvider: string | null = null;
     if (supports.provider_routing) {
@@ -371,7 +469,7 @@ export async function checkAndSubmitLib(
       if (routingProvider) console.log(`[${modelId}] Cheapest healthy provider: ${routingProvider}`);
     }
 
-    finalJobs.push({ modelId, reasoning, enforceZdr, routingProvider });
+    finalJobs.push({ modelId, reasoning, enforceZdr: zdrDecision.enforceZdr, routingProvider });
   }
 
   if (finalJobs.length === 0) {
@@ -381,22 +479,11 @@ export async function checkAndSubmitLib(
 
   console.log(`\nSubmitting to ${finalJobs.length} model(s)...`);
   const results = await Promise.allSettled(finalJobs.map(job =>
-    submitToApi(
-      prompt,
-      job.modelId,
-      provCfg,
-      timestamp,
-      outputDir,
-      job.reasoning,
-      job.enforceZdr,
-      job.routingProvider,
-      pricingMap,
-      subCfg.request_timeout,
-      fetchFn
-    )
+    runAndSaveGeneration(prompt, job, cfg, provCfg, subCfg, timestamp, outputDir, pricingMap, fetchFn, agentRunner, onToken)
   ));
 
   let submitted = 0;
+  let usage: Record<string, unknown> | undefined;
   for (let i = 0; i < results.length; i++) {
     const result = results[i];
     const modelId = finalJobs[i].modelId;
@@ -405,6 +492,7 @@ export async function checkAndSubmitLib(
       if (result.value.responsePath) responseFiles.push(result.value.responsePath);
       if (result.value.success) {
         submitted++;
+        if (result.value.usage) usage = result.value.usage;
       } else {
         errors.push(`[${modelId}] ${result.value.error ?? "submission failed"}`);
       }
@@ -413,12 +501,13 @@ export async function checkAndSubmitLib(
     }
   }
 
-  return { submitted, skipped, errors, outputFiles, responseFiles };
+  return { submitted, skipped, errors, outputFiles, responseFiles, usage };
 }
 
 export async function checkAndSubmit(
   prompt: string,
   selectedModels: ModelSelection[],
+  cfg: MegaPromptConfig,
   provCfg: ProviderConfig,
   subCfg: SubmissionConfig,
   timestamp: string,
@@ -426,7 +515,7 @@ export async function checkAndSubmit(
   noZdrFlag: boolean,
   fetchFn?: typeof fetch
 ): Promise<void> {
-  const result = await checkAndSubmitLib(prompt, selectedModels, provCfg, subCfg, timestamp, outputDir, noZdrFlag, fetchFn);
+  const result = await checkAndSubmitLib(prompt, selectedModels, cfg, provCfg, subCfg, timestamp, outputDir, noZdrFlag, fetchFn);
   if (result.submitted === 0 && result.errors.length === 0) {
     process.exit(0);
   }
@@ -442,6 +531,132 @@ export interface HandleSubmissionResult {
   provider?: string;
   models?: string[];
   error?: string;
+  outputFiles?: string[];
+  responseFiles?: string[];
+  usage?: Record<string, unknown>;
+}
+
+async function handleAgentSubmissionLib(
+  prompt: string,
+  args: SubmitArgs,
+  cfg: MegaPromptConfig,
+  timestamp: string,
+  outputDir: string,
+  providers: Record<string, ProviderConfig>,
+  runner: AgentRunner = runMastraAgent,
+  promptFn: PromptFn = defaultPrompt,
+  fetchFn?: typeof fetch,
+  onToken?: (modelId: string, text: string) => void,
+  onToolEvent?: (modelId: string, event: AgentToolEvent) => void
+): Promise<HandleSubmissionResult> {
+  const subCfg = cfg.submission ?? {};
+  const rawModels = args.models
+    ? (Array.isArray(args.models) ? args.models : args.models.split(","))
+    : (subCfg.models && subCfg.models.length > 0 ? subCfg.models : subCfg.default_models) ?? [];
+  const models = rawModels.map(model => model.trim()).filter(Boolean);
+  if (models.length === 0) {
+    throw new Error("Agent mode requires at least one model. Use provider/model syntax or configure submission.models.");
+  }
+  if (models.length > 1 && agentHasMutatingTools(cfg)) {
+    throw new Error("Agent mode allows only one model when edit, write, or bash is enabled; concurrent agents could modify the same repository.");
+  }
+
+  const provider = args.provider ?? subCfg.provider;
+  let providerConfig: ProviderConfig | undefined;
+  // Same resolution path completion mode uses (named provider or legacy inline
+  // api_key_env/endpoint) — does not require a non-empty providers.json for inline configs.
+  if (provider || subCfg.endpoint) {
+    const resolved = resolveSubmissionConfig(cfg, { provider }, providers);
+    providerConfig = resolved[0] ?? undefined;
+    if (providerConfig?.api_key_env && !process.env[providerConfig.api_key_env]) {
+      throw new Error(`${providerConfig.api_key_env} is not set.`);
+    }
+  }
+  const reasoning = args.reasoning ?? subCfg.reasoning ?? "high";
+  const canPrompt = isTTY() && subCfg.interactive !== false;
+  const approve = canPrompt
+    ? async ({ model, toolCallId, runId }: { model: string; toolCallId?: string; runId?: string }) => {
+        const answer = await promptFn(`Approve agent tool call${toolCallId ? ` ${toolCallId}` : ""} for ${model}${runId ? ` (run ${runId})` : ""}? (y/N): `);
+        return answer.toLowerCase() === "y" || answer.toLowerCase() === "yes";
+      }
+    : undefined;
+
+  // Apply the same ZDR-enforcement policy completion mode applies (bug fix: agent mode
+  // used to submit regardless of enforce_zdr/--no-zdr).
+  const supports = providerConfig?.supports ?? {};
+  const zdrModels = providerConfig && supports.zdr ? await fetchZdrModelIds(providerConfig, fetchFn) : null;
+
+  const outputFiles: string[] = [];
+  const responseFiles: string[] = [];
+  const selectedModels: string[] = [];
+  const skippedModels: string[] = [];
+  let lastUsage: Record<string, unknown> | undefined;
+  for (const rawModel of models) {
+    // When a provider config with a real endpoint was resolved, model resolution
+    // (src/model-resolution.ts) builds a real AI SDK model and sends the model id as
+    // configured, unprefixed — like completion mode already does. The provider/model
+    // magic-string prefix is only for Mastra's own model-string gateway, used when no
+    // provider config is resolved at all (verified live: OpenRouter rejects an
+    // openrouter/-prefixed plain model id as "not a valid model ID").
+    const model = providerConfig ? rawModel.trim() : normalizeAgentModel(rawModel, provider);
+
+    let enforceZdr = false;
+    let routingProvider: string | null = null;
+    if (providerConfig) {
+      const zdrDecision = await decideZdrEnforcement(model, providerConfig, subCfg, args.noZdr, zdrModels, promptFn);
+      if (zdrDecision.skip) {
+        skippedModels.push(model);
+        continue;
+      }
+      enforceZdr = zdrDecision.enforceZdr;
+      if (supports.provider_routing) {
+        routingProvider = await fetchBestSubprovider(model, providerConfig, subCfg.min_provider_uptime ?? 90.0, fetchFn);
+      }
+    }
+
+    selectedModels.push(model);
+    const result = await runner({
+      prompt,
+      model,
+      reasoning,
+      config: cfg,
+      providerConfig,
+      approve,
+      fetch: fetchFn,
+      modelRequest: { enforceZdr, reasoning, routingProvider },
+      idleTimeoutSeconds: subCfg.request_timeout,
+      onToken: onToken ? (text) => onToken(model, text) : undefined,
+      onToolEvent: onToolEvent ? (event) => onToolEvent(model, event) : undefined,
+    });
+    const saved = saveAgentResult(result, model, reasoning === "none" ? null : reasoning, timestamp, outputDir);
+    outputFiles.push(...saved.outputFiles);
+    responseFiles.push(...saved.responseFiles);
+    lastUsage = result.usage;
+    if (result.status === "pending_approval") {
+      return {
+        success: false,
+        provider,
+        models: selectedModels,
+        outputFiles,
+        responseFiles,
+        usage: lastUsage,
+        error: `Agent run is waiting for approval${result.runId ? ` (run ${result.runId})` : ""}`,
+      };
+    }
+  }
+
+  if (selectedModels.length === 0) {
+    return {
+      success: false,
+      provider,
+      models: [],
+      outputFiles,
+      responseFiles,
+      error: skippedModels.length > 0 ? `All models skipped (ZDR): ${skippedModels.join(", ")}` : "No models selected.",
+    };
+  }
+
+  return { success: true, provider, models: selectedModels, outputFiles, responseFiles, usage: lastUsage };
 }
 
 export async function handleSubmissionLib(
@@ -452,8 +667,18 @@ export async function handleSubmissionLib(
   outputDir: string,
   providers: Record<string, ProviderConfig>,
   fetchFn?: typeof fetch,
-  promptFn: PromptFn = defaultPrompt
+  promptFn: PromptFn = defaultPrompt,
+  agentRunner: AgentRunner = runMastraAgent,
+  onToken?: (modelId: string, text: string) => void,
+  onToolEvent?: (modelId: string, event: AgentToolEvent) => void
 ): Promise<HandleSubmissionResult> {
+  if ((args.mode ?? cfg.submission?.mode ?? "completion") === "agent") {
+    try {
+      return await handleAgentSubmissionLib(prompt, args, cfg, timestamp, outputDir, providers, agentRunner, promptFn, fetchFn, onToken, onToolEvent);
+    } catch (e: any) {
+      return { success: false, error: e.message ?? String(e) };
+    }
+  }
   let resolved: ReturnType<typeof resolveSubmissionConfig>;
   try {
     resolved = resolveSubmissionConfig(cfg, args, providers);
@@ -483,12 +708,15 @@ export async function handleSubmissionLib(
     const selected = await selectModelsLib(args, subCfg, provCfg, fetchFn, promptFn);
     console.log(`Models: ${selected.map(([mid]) => mid).join(", ")}`);
 
-    const result = await checkAndSubmitLib(prompt, selected, provCfg, subCfg, timestamp, outputDir, args.noZdr, fetchFn);
+    const result = await checkAndSubmitLib(prompt, selected, cfg, provCfg, subCfg, timestamp, outputDir, args.noZdr, fetchFn, agentRunner, promptFn, onToken);
     return {
       success: result.submitted > 0,
       provider: provName,
       models: selected.map(([mid]) => mid),
-      error: result.errors.length > 0 ? result.errors.join("; ") : undefined,
+      outputFiles: result.outputFiles,
+      responseFiles: result.responseFiles,
+      usage: result.usage,
+      error: result.errors.length > 0 ? result.errors.join("; ") : (result.submitted === 0 ? "No models submitted" : undefined),
     };
   } catch (e: any) {
     return { success: false, error: e.message };
@@ -503,9 +731,12 @@ export async function handleSubmission(
   outputDir: string,
   providers: Record<string, ProviderConfig>,
   fetchFn?: typeof fetch,
-  promptFn: PromptFn = defaultPrompt
+  promptFn: PromptFn = defaultPrompt,
+  agentRunner: AgentRunner = runMastraAgent,
+  onToken?: (modelId: string, text: string) => void,
+  onToolEvent?: (modelId: string, event: AgentToolEvent) => void
 ): Promise<void> {
-  const result = await handleSubmissionLib(prompt, args, cfg, timestamp, outputDir, providers, fetchFn, promptFn);
+  const result = await handleSubmissionLib(prompt, args, cfg, timestamp, outputDir, providers, fetchFn, promptFn, agentRunner, onToken, onToolEvent);
   if (!result.success && result.error && !result.error.includes("assembly complete")) {
     console.log(result.error);
     process.exit(1);

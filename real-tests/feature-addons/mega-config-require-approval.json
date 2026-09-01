@@ -1,0 +1,26 @@
+{
+  "name": "hello-bye-agent-test",
+  "main_prompt": "This is a small Bun HTTP server. It currently has one route, GET /hello, which returns the text \"hello world\". Add a new route, GET /bye, that returns the text \"good bye\". Follow the existing code style used for /hello and do not change any other behavior.",
+  "sections": [
+    { "tag": "package", "type": "single", "path": "package.json" },
+    { "tag": "server", "type": "single", "path": "index.ts" }
+  ],
+  "output_dir": "output",
+  "submission": {
+    "mode": "agent",
+    "provider": "openrouter",
+    "models": ["nvidia/nemotron-3-ultra-550b-a55b:free"],
+    "reasoning": "medium",
+    "interactive": true
+  },
+  "agent": {
+    "instructions": "Inspect index.ts before editing. Use the edit tool to add the new route with a minimal, exact-text replacement. Keep the response body exactly \"good bye\". Do not use write or bash.",
+    "max_steps": 10,
+    "tools": {
+      "read": { "enabled": true },
+      "edit": { "enabled": true, "require_approval": true },
+      "write": { "enabled": false },
+      "bash": { "enabled": false }
+    }
+  }
+}

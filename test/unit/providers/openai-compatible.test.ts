@@ -1,6 +1,6 @@
 import { test, expect, describe, mock } from "bun:test";
 import { OpenAICompatibleAdapter } from "../../../src/providers/openai-compatible.ts";
-import type { ProviderConfig, ProviderRequest } from "../../../src/mega-prompt.ts";
+import type { ProviderConfig } from "../../../src/mega-prompt.ts";
 import { createMockResponse, SAMPLE_MODELS } from "../../test-utils.ts";
 
 describe("providers/openai-compatible - OpenAICompatibleAdapter", () => {
@@ -76,84 +76,7 @@ describe("providers/openai-compatible - OpenAICompatibleAdapter", () => {
     expect(result).toBeNull();
   });
 
-  test("prepareRequest creates basic request", () => {
-    process.env.TEST_KEY = "test-secret";
-    const config: ProviderConfig = {
-      adapter: "test",
-      endpoint: "https://api.example.com/v1/chat/completions",
-      api_key_env: "TEST_KEY",
-    };
-    const request: ProviderRequest = {
-      model: "gpt-4",
-      prompt: "Hello",
-    };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.endpoint).toBe("https://api.example.com/v1/chat/completions");
-    expect(prepared.payload.model).toBe("gpt-4");
-    expect(prepared.payload.messages).toEqual([{ role: "user", content: "Hello" }]);
-    expect(prepared.headers).toHaveProperty("Authorization");
-  });
-
-  test("prepareRequest adds reasoning with effort object", () => {
-    const config: ProviderConfig = {
-      adapter: "test",
-      endpoint: "https://api.example.com/v1/chat/completions",
-      api_key_env: "TEST_KEY",
-      supports: { reasoning: true },
-    };
-    const request: ProviderRequest = {
-      model: "gpt-4",
-      prompt: "Hello",
-      reasoning: "high",
-    };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.reasoning).toEqual({ effort: "high" });
-  });
-
-  test("prepareRequest uses reasoning_effort when configured", () => {
-    const config: ProviderConfig = {
-      adapter: "test",
-      endpoint: "https://api.example.com/v1/chat/completions",
-      api_key_env: "TEST_KEY",
-      supports: { reasoning: true },
-      settings: { reasoning_parameter: "reasoning_effort" },
-    };
-    const request: ProviderRequest = {
-      model: "gpt-4",
-      prompt: "Hello",
-      reasoning: "medium",
-    };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.reasoning_effort).toBe("medium");
-    expect(prepared.payload.reasoning).toBeUndefined();
-  });
-
-  test("prepareRequest does not add reasoning if not supported", () => {
-    const config: ProviderConfig = {
-      adapter: "test",
-      endpoint: "https://api.example.com/v1/chat/completions",
-      api_key_env: "TEST_KEY",
-      supports: { reasoning: false },
-    };
-    const request: ProviderRequest = {
-      model: "gpt-4",
-      prompt: "Hello",
-      reasoning: "high",
-    };
-    const prepared = adapter.prepareRequest(config, request);
-    
-    expect(prepared.payload.reasoning).toBeUndefined();
-    expect(prepared.payload.reasoning_effort).toBeUndefined();
-  });
-
-  test("parseResponse delegates to parseOpenAIResponse", () => {
-    const response = {
-      choices: [{ message: { content: "Parsed response" } }],
-    };
-    const result = adapter.parseResponse(response);
-    expect(result.content).toBe("Parsed response");
-  });
+  // Generation request/response shape (including the reasoning / reasoning_effort body
+  // field) is now covered by test/unit/model-resolution/model-resolution.test.ts, against
+  // the real Mastra path.
 });

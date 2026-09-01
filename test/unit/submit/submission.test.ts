@@ -1,19 +1,26 @@
 import { test, expect, describe, mock, beforeEach } from "bun:test";
-import { 
-  loadProviders, 
-  resolveProvider, 
-  displayProviderModels, 
+import {
+  loadProviders,
+  resolveProvider,
+  displayProviderModels,
   fetchPricing,
   fetchProviderModels,
   fetchZdrModelIds,
   fetchBestSubprovider,
-  submitToApi,
 } from "../../../src/submit.ts";
-import { checkAndSubmit, handleSubmission } from "../../../src/interactive.ts";
-import type { ProviderConfig, ProviderModel } from "../../../src/mega-prompt.ts";
-import { createMockResponse, SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS, SAMPLE_CHAT_RESPONSE } from "../../test-utils.ts";
+import { checkAndSubmit, checkAndSubmitLib, handleSubmission } from "../../../src/interactive.ts";
+import type { MegaPromptConfig, ProviderConfig, ProviderModel } from "../../../src/mega-prompt.ts";
+import { createMockResponse, sseFromChatCompletion, SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS, SAMPLE_CHAT_RESPONSE } from "../../test-utils.ts";
 import { join } from "node:path";
 import { writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
+
+const TEST_CFG: MegaPromptConfig = { name: "test", main_prompt: "", sections: [] };
+
+/** An SSE-streamed Response for a chat-completion body (Mastra's Agent.stream() issues a
+ * streaming request; a plain JSON body can't be parsed as one — see sseFromChatCompletion). */
+function chatCompletionResponse(body: Parameters<typeof sseFromChatCompletion>[0]): Response {
+  return sseFromChatCompletion(body);
+}
 
 describe("submit - Provider Loading", () => {
   test("loadProviders reads providers.json", () => {
@@ -217,23 +224,25 @@ describe("submit - API Submission", () => {
 
   test("checkAndSubmit performs provider checks and submits the approved job", async () => {
     const calls: string[] = [];
-    const mockFetch = mock(async (url: string, init?: RequestInit) => {
-      calls.push(url);
-      if (url.includes("/endpoints/zdr")) {
-        return createMockResponse({ data: [{ model_id: "model-a" }] });
+    const mockFetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+      calls.push(urlStr);
+      if (urlStr.includes("/endpoints/zdr")) {
+        return createMockResponse({ data: [{ model_id: "model-a" }] }) as unknown as Response;
       }
-      if (url.includes("/models/model-a/endpoints")) {
-        return createMockResponse({ data: { endpoints: SAMPLE_ENDPOINTS } });
+      if (urlStr.includes("/models/model-a/endpoints")) {
+        return createMockResponse({ data: { endpoints: SAMPLE_ENDPOINTS } }) as unknown as Response;
       }
-      if (url.endsWith("/models")) {
-        return createMockResponse({ data: SAMPLE_MODELS });
+      if (urlStr.endsWith("/models")) {
+        return createMockResponse({ data: SAMPLE_MODELS }) as unknown as Response;
       }
-      return createMockResponse(SAMPLE_CHAT_RESPONSE);
+      return chatCompletionResponse(SAMPLE_CHAT_RESPONSE);
     });
 
     await checkAndSubmit(
       "Test prompt",
       [["model-a", "high"]],
+      TEST_CFG,
       SAMPLE_PROVIDER_CONFIG,
       { interactive: false, enforce_zdr: true },
       "2024-01-01T00-00-00",
@@ -246,6 +255,7 @@ describe("submit - API Submission", () => {
     expect(calls).toContain("https://openrouter.ai/api/v1/models");
     expect(calls).toContain("https://openrouter.ai/api/v1/models/model-a/endpoints");
     expect(calls).toContain("https://openrouter.ai/api/v1/chat/completions");
+    expect(readdirSync(testOutputDir).some(name => name.startsWith("mega-reply-model-a-") && name.endsWith(".txt"))).toBe(true);
   });
 
   test("handleSubmission resolves configuration and submits configured models", async () => {
@@ -258,7 +268,7 @@ describe("submit - API Submission", () => {
       supports: { reasoning: false, zdr: false, provider_routing: false, context_length: false },
       _name: "openrouter",
     };
-    const mockFetch = mock(async () => createMockResponse(SAMPLE_CHAT_RESPONSE));
+    const mockFetch = mock(async () => chatCompletionResponse(SAMPLE_CHAT_RESPONSE));
 
     await handleSubmission(
       "Test prompt",
@@ -273,103 +283,81 @@ describe("submit - API Submission", () => {
     expect(readdirSync(outputDir).some(name => name.startsWith("mega-reply-model-a-"))).toBe(true);
   });
 
-  test("submitToApi saves response to file", async () => {
-    const mockFetch = mock(async () => createMockResponse(SAMPLE_CHAT_RESPONSE));
-    
-    const config: ProviderConfig = {
-      adapter: "openrouter",
-      endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      api_key_env: "OPENROUTER_KEY",
-      _name: "openrouter",
-    };
+  // Model generation now runs through the shared Mastra runner (src/agent.ts,
+  // toolsEnabled: false) instead of the retired submitToApi/provider adapters, exercised
+  // here via checkAndSubmitLib with ZDR/context-length/routing disabled to isolate the
+  // generation + file-saving behavior these tests care about.
+  const NO_LOOKUPS_PROVIDER: ProviderConfig = {
+    adapter: "openai-compatible",
+    endpoint: "https://api.example.com/v1/chat/completions",
+    api_key_env: "OPENROUTER_KEY",
+    supports: { reasoning: false, zdr: false, provider_routing: false, context_length: false },
+    _name: "example",
+  };
 
-    await submitToApi(
+  test("saves response to file", async () => {
+    const mockFetch = mock(async () => chatCompletionResponse(SAMPLE_CHAT_RESPONSE));
+    await checkAndSubmitLib(
       "Test prompt",
-      "test-model",
-      config,
+      [["test-model", "high"]],
+      TEST_CFG,
+      NO_LOOKUPS_PROVIDER,
+      { interactive: false },
       "2024-01-01T00-00-00",
       testOutputDir,
-      "high",
-      true,
-      null,
-      new Map([["test-model", [0.000001, 0.000002]]]),
-      300,
+      false,
       mockFetch
     );
 
-    const fs = require("node:fs");
-    const files = fs.readdirSync(testOutputDir);
+    const files = readdirSync(testOutputDir);
     expect(files.some((f: string) => f.startsWith("mega-reply-test-model-high-") && f.endsWith(".txt"))).toBe(true);
   });
 
-  test("submitToApi saves reasoning trace when present", async () => {
+  test("saves reasoning trace when the model returns one", async () => {
     const responseWithReasoning = {
-      ...SAMPLE_CHAT_RESPONSE,
-      choices: [{ message: { content: "Answer", reasoning_content: "Detailed reasoning" } }],
+      choices: [{ message: { role: "assistant", content: "Answer", reasoning_content: "Detailed reasoning" }, finish_reason: "stop" }],
     };
-    const mockFetch = mock(async () => createMockResponse(responseWithReasoning));
-    
-    const config: ProviderConfig = {
-      adapter: "openrouter",
-      endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      api_key_env: "OPENROUTER_KEY",
-      _name: "openrouter",
-    };
-
-    await submitToApi(
+    const mockFetch = mock(async () => chatCompletionResponse(responseWithReasoning));
+    await checkAndSubmitLib(
       "Test prompt",
-      "test-model",
-      config,
+      [["test-model", "high"]],
+      TEST_CFG,
+      NO_LOOKUPS_PROVIDER,
+      { interactive: false },
       "2024-01-01T00-00-00",
       testOutputDir,
-      "high",
-      true,
-      null,
-      new Map(),
-      300,
+      false,
       mockFetch
     );
 
-    const fs = require("node:fs");
-    const files = fs.readdirSync(testOutputDir);
+    const files = readdirSync(testOutputDir);
     expect(files.some((f: string) => f.includes("_think.txt"))).toBe(true);
   });
 
-  test("submitToApi logs cost when usage and pricing available", async () => {
-    const mockFetch = mock(async () => createMockResponse({
+  test("logs cost when usage and pricing are available", async () => {
+    const mockFetch = mock(async () => chatCompletionResponse({
       ...SAMPLE_CHAT_RESPONSE,
       usage: { prompt_tokens: 1000, completion_tokens: 500 },
     }));
-    
-    const config: ProviderConfig = {
-      adapter: "openrouter",
-      endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      api_key_env: "OPENROUTER_KEY",
-      _name: "openrouter",
-    };
 
-    const pricingMap = new Map([["test-model", [0.000001, 0.000002]]]);
-    
-    const { output } = await new Promise<{ output: string }>((resolve) => {
+    const { output } = await new Promise<{ output: string }>((resolveLog) => {
       const originalLog = console.log;
       const logs: string[] = [];
       console.log = (...args) => logs.push(args.join(" "));
-      
-      submitToApi(
+
+      checkAndSubmitLib(
         "Test prompt",
-        "test-model",
-        config,
+        [["test-model", "high"]],
+        TEST_CFG,
+        NO_LOOKUPS_PROVIDER,
+        { interactive: false },
         "2024-01-01T00-00-00",
         testOutputDir,
-        "high",
-        true,
-        null,
-        pricingMap,
-        300,
+        false,
         mockFetch
       ).finally(() => {
         console.log = originalLog;
-        resolve({ output: logs.join("\n") });
+        resolveLog({ output: logs.join("\n") });
       });
     });
 
@@ -377,95 +365,23 @@ describe("submit - API Submission", () => {
     expect(output).toContain("$");
   });
 
-  test("submitToApi retries on 5xx errors", async () => {
-    let callCount = 0;
-    const mockFetch = mock(async () => {
-      callCount++;
-      if (callCount === 1) return createMockResponse({ error: "server error" }, 500, false);
-      return createMockResponse(SAMPLE_CHAT_RESPONSE);
-    });
-    
-    const config: ProviderConfig = {
-      adapter: "openrouter",
-      endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      api_key_env: "OPENROUTER_KEY",
-      _name: "openrouter",
-    };
+  test("saves debug file when the model run fails", async () => {
+    const mockFetch = mock(async () => new Response(JSON.stringify({ error: { message: "persistent error" } }), { status: 500 }));
 
-    await submitToApi(
+    const result = await checkAndSubmitLib(
       "Test prompt",
-      "test-model",
-      config,
+      [["test-model", "high"]],
+      TEST_CFG,
+      NO_LOOKUPS_PROVIDER,
+      { interactive: false },
       "2024-01-01T00-00-00",
       testOutputDir,
-      "high",
-      true,
-      null,
-      new Map(),
-      300,
+      false,
       mockFetch
     );
 
-    expect(callCount).toBe(2);
-  });
-
-  test("submitToApi does not retry on 4xx errors", async () => {
-    let callCount = 0;
-    const mockFetch = mock(async () => {
-      callCount++;
-      return createMockResponse({ error: "bad request" }, 400, false);
-    });
-    
-    const config: ProviderConfig = {
-      adapter: "openrouter",
-      endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      api_key_env: "OPENROUTER_KEY",
-      _name: "openrouter",
-    };
-
-    await submitToApi(
-      "Test prompt",
-      "test-model",
-      config,
-      "2024-01-01T00-00-00",
-      testOutputDir,
-      "high",
-      true,
-      null,
-      new Map(),
-      300,
-      mockFetch
-    );
-
-    expect(callCount).toBe(1);
-  });
-
-  test("submitToApi saves debug file on failure", async () => {
-    const mockFetch = mock(async () => createMockResponse({ error: "persistent error" }, 500, false));
-    
-    const config: ProviderConfig = {
-      adapter: "openrouter",
-      endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      api_key_env: "OPENROUTER_KEY",
-      _name: "openrouter",
-    };
-
-    await submitToApi(
-      "Test prompt",
-      "test-model",
-      config,
-      "2024-01-01T00-00-00",
-      testOutputDir,
-      "high",
-      true,
-      null,
-      new Map(),
-      300,
-      mockFetch
-    );
-
-    const fs = require("node:fs");
-    const files = fs.readdirSync(testOutputDir);
+    expect(result.errors.length).toBeGreaterThan(0);
+    const files = readdirSync(testOutputDir);
     expect(files.some((f: string) => f.endsWith("_debug.txt"))).toBe(true);
   });
 });

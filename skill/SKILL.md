@@ -53,6 +53,14 @@ assembly-only skill is invoked.
 5. Treat the bundle as the task's assembled instructions and project context.
    Follow its requested output format while still following higher-priority
    system and user instructions.
+   The bundle contains a selected input snapshot: use the contents of its
+   `<file path="...">` blocks directly instead of rereading the same files. If
+   the `read` tool is unavailable, do not try to read those files again: they
+   are already in the bundle. Inspect files again only when they were omitted,
+   truncated, or changed by your work.
+   If `write` or `edit` tools are unavailable and the task asks for file
+   changes, describe the proposed changes using unified diff syntax instead of
+   claiming that the files were changed.
 6. Complete the user's request using the bundle. For review tasks, cite the
    relevant bundled file paths and distinguish confirmed behavior from
    suggestions or assumptions.
