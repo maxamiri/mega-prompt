@@ -14,6 +14,8 @@ export interface ModelResolutionRequest {
   reasoning?: string | null;
   /** A specific OpenRouter subprovider to pin via `provider.order`, from fetchBestSubprovider. */
   routingProvider?: string | null;
+  /** submission.provider_routing, merged over the derived fields unchanged. */
+  routing?: Record<string, unknown>;
 }
 
 export interface ModelResolutionOptions {

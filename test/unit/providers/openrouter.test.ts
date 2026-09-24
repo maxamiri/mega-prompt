@@ -224,3 +224,25 @@ describe("providers/openrouter - OpenRouterAdapter", () => {
     expect(buildOpenRouterProviderOptions(config, request)).toBeUndefined();
   });
 });
+
+test("buildOpenRouterProviderOptions passes configured routing through over derived fields", () => {
+  const config: ProviderConfig = {
+    adapter: "openrouter",
+    endpoint: "https://openrouter.ai/api/v1/chat/completions",
+    api_key_env: "OPENROUTER_KEY",
+    settings: { zdr: true },
+  };
+  const request: ProviderRequest = {
+    model: "model-a",
+    prompt: "Hello",
+    reasoning: "high",
+    routingProvider: "cheapest",
+    routing: { order: ["pinned"], allow_fallbacks: false, require_parameters: false },
+  };
+  expect(buildOpenRouterProviderOptions(config, request)).toEqual({
+    zdr: true,
+    require_parameters: false,
+    order: ["pinned"],
+    allow_fallbacks: false,
+  });
+});

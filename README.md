@@ -339,6 +339,7 @@ when omitted), `to` (default `markdown`), `args`, `fallback` (`error` or
 | `reasoning` | `none`, `low`, `medium`, or `high`. Defaults to `medium` when the provider supports reasoning, otherwise `none`; see [Reasoning effort](#reasoning-effort). |
 | `interactive` | Allow interactive model selection when `models` is absent. |
 | `enforce_zdr` | Require zero-data-retention endpoints; defaults to the provider's setting. |
+| `provider_routing` | OpenRouter routing fields (`order`, `allow_fallbacks`, `require_parameters`, `zdr`) sent unchanged as the request's `provider` object in both modes; see [Provider routing](#provider-routing). |
 | `min_provider_uptime` | Minimum OpenRouter upstream uptime, in percent (default 90). |
 | `request_timeout` | Idle timeout in seconds (default 900); see [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm). |
 | `max_output_tokens` | Output-token limit sent as `max_tokens` on every request, in both modes. Falls back to the provider's `default_max_tokens`; when neither is set, no limit is sent. |
@@ -620,6 +621,20 @@ you choose from the provider's model list. In completion mode, multiple models
 are submitted in parallel; agent mode runs them sequentially. `default_models`
 can provide a fallback model list. Models and providers can also be
 overridden from the command line.
+
+### Provider routing
+
+For OpenRouter, every request carries a `provider` object, and both modes build
+it the same way. Mega-Prompt derives `zdr` from the ZDR decision,
+`require_parameters: true` when a reasoning level is sent, and either an
+`order` pinned to the cheapest healthy upstream (when `supports.provider_routing`
+is on) or `sort: "price"` from `settings.routing: "cheapest-healthy"`. Fields
+in `submission.provider_routing` are passed through unchanged and override the
+derived ones. When it sets `order`, the cheapest-upstream lookup is skipped.
+
+```json
+"provider_routing": { "order": ["deepinfra"], "allow_fallbacks": false }
+```
 
 ### Reasoning effort
 

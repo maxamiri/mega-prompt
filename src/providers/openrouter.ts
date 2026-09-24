@@ -45,7 +45,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
  * resolution (src/model-resolution.ts) to build the outgoing `provider` request field. */
 export function buildOpenRouterProviderOptions(
   config: ProviderConfig,
-  request: Pick<ProviderRequest, "enforceZdr" | "reasoning" | "routingProvider">
+  request: Pick<ProviderRequest, "enforceZdr" | "reasoning" | "routingProvider" | "routing">
 ): Record<string, unknown> | undefined {
   const provider: Record<string, unknown> = {};
   const settings = config.settings ?? {};
@@ -54,5 +54,7 @@ export function buildOpenRouterProviderOptions(
   if (request.reasoning) provider.require_parameters = true;
   if (request.routingProvider) provider.order = [request.routingProvider];
   else if (settings.routing === "cheapest-healthy") provider.sort = "price";
+  // Configured routing fields win over the derived ones, unchanged.
+  Object.assign(provider, request.routing ?? {});
   return Object.keys(provider).length ? provider : undefined;
 }

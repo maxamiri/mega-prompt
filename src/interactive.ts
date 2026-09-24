@@ -285,6 +285,18 @@ export function resolveMaxOutputTokens(subCfg: SubmissionConfig, provCfg?: Provi
   return subCfg.max_output_tokens ?? provCfg?.default_max_tokens ?? undefined;
 }
 
+/** The cheapest healthy OpenRouter upstream to pin, shared by both modes. Skipped when
+ * submission.provider_routing sets its own `order`, which would replace it anyway. */
+async function pickRoutingProvider(
+  modelId: string,
+  provCfg: ProviderConfig,
+  subCfg: SubmissionConfig,
+  fetchFn: typeof fetch | undefined
+): Promise<string | null> {
+  if (!provCfg.supports?.provider_routing || subCfg.provider_routing?.order) return null;
+  return fetchBestSubprovider(modelId, provCfg, subCfg.min_provider_uptime ?? 90.0, fetchFn);
+}
+
 /** ZDR-enforcement decision, shared between completion mode's per-model fan-out
  * (checkAndSubmitLib) and agent mode (handleAgentSubmissionLib) so both modes apply
  * the same ZDR policy instead of agent mode silently ignoring it. */
@@ -349,7 +361,7 @@ async function runAndSaveGeneration(
       providerConfig: provCfg,
       fetch: fetchFn,
       toolsEnabled: false,
-      modelRequest: { enforceZdr: job.enforceZdr, reasoning: job.reasoning, routingProvider: job.routingProvider },
+      modelRequest: { enforceZdr: job.enforceZdr, reasoning: job.reasoning, routingProvider: job.routingProvider, routing: subCfg.provider_routing },
       idleTimeoutSeconds: subCfg.request_timeout,
       showReasoning: subCfg.show_reasoning,
       maxOutputTokens: resolveMaxOutputTokens(subCfg, provCfg),
@@ -474,11 +486,8 @@ export async function checkAndSubmitLib(
       continue;
     }
 
-    let routingProvider: string | null = null;
-    if (supports.provider_routing) {
-      routingProvider = await fetchBestSubprovider(modelId, provCfg, subCfg.min_provider_uptime ?? 90.0, fetchFn);
-      if (routingProvider) console.log(`[${modelId}] Cheapest healthy provider: ${routingProvider}`);
-    }
+    const routingProvider = await pickRoutingProvider(modelId, provCfg, subCfg, fetchFn);
+    if (routingProvider) console.log(`[${modelId}] Cheapest healthy provider: ${routingProvider}`);
 
     finalJobs.push({ modelId, reasoning, enforceZdr: zdrDecision.enforceZdr, routingProvider });
   }
@@ -621,9 +630,7 @@ async function handleAgentSubmissionLib(
         continue;
       }
       enforceZdr = zdrDecision.enforceZdr;
-      if (supports.provider_routing) {
-        routingProvider = await fetchBestSubprovider(model, providerConfig, subCfg.min_provider_uptime ?? 90.0, fetchFn);
-      }
+      routingProvider = await pickRoutingProvider(model, providerConfig, subCfg, fetchFn);
     }
 
     selectedModels.push(model);
@@ -638,7 +645,7 @@ async function handleAgentSubmissionLib(
         providerConfig,
         approve,
         fetch: fetchFn,
-        modelRequest: { enforceZdr, reasoning, routingProvider },
+        modelRequest: { enforceZdr, reasoning, routingProvider, routing: subCfg.provider_routing },
         idleTimeoutSeconds: subCfg.request_timeout,
         showReasoning: subCfg.show_reasoning,
         maxOutputTokens: resolveMaxOutputTokens(subCfg, providerConfig),

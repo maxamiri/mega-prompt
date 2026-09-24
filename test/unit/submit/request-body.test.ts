@@ -36,11 +36,13 @@ async function captureBodies(
   mode: Mode,
   submission: Partial<SubmissionConfig> = {},
   provider: Partial<ProviderConfig> = {},
-  args: { reasoning?: string } = {}
+  args: { reasoning?: string } = {},
+  onRequest: (url: string) => void = () => {}
 ): Promise<{ bodies: any[]; result: Awaited<ReturnType<typeof handleSubmissionLib>> }> {
   const bodies: any[] = [];
   const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    onRequest(url);
     if (!url.endsWith("/chat/completions")) return new Response("[]", { status: 404 });
     const body = JSON.parse(String(init?.body ?? "{}"));
     bodies.push(body);
@@ -155,5 +157,45 @@ describe.each(["completion", "agent"] as Mode[])("%s mode reasoning", mode => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("cannot send a reasoning level");
     expect(bodies).toHaveLength(0);
+  });
+});
+
+describe("provider routing object", () => {
+  const routing = { order: ["deepinfra"], allow_fallbacks: false, require_parameters: false, zdr: true };
+
+  test("is identical in both modes, on every request", async () => {
+    const completion = await captureBodies("completion", { reasoning: "medium" });
+    const agent = await captureBodies("agent", { reasoning: "medium" });
+    expect(completion.bodies[0].provider).toEqual({ zdr: false, require_parameters: true });
+    for (const body of agent.bodies) expect(body.provider).toEqual(completion.bodies[0].provider);
+  });
+
+  test("reasoning none adds neither require_parameters nor an effort in either mode", async () => {
+    for (const mode of ["completion", "agent"] as Mode[]) {
+      const { bodies } = await captureBodies(mode, { reasoning: "none" });
+      for (const body of bodies) expect(body.provider).toEqual({ zdr: false });
+    }
+  });
+
+  test.each(["completion", "agent"] as Mode[])("submission.provider_routing is passed through unchanged in %s mode", async mode => {
+    const { bodies } = await captureBodies(mode, { reasoning: "medium", provider_routing: routing });
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) expect(body.provider).toEqual(routing);
+  });
+
+  test.each(["completion", "agent"] as Mode[])("a configured order skips the cheapest-upstream lookup in %s mode", async mode => {
+    const lookups: string[] = [];
+    const { bodies } = await captureBodies(
+      mode,
+      { provider_routing: { order: ["deepinfra"] } },
+      {
+        supports: { reasoning: true, provider_routing: true },
+        provider_endpoint_template: "https://openrouter.test/api/v1/models/{model_id}/endpoints",
+      },
+      {},
+      url => lookups.push(url)
+    );
+    expect(lookups.filter(url => url.includes("/endpoints"))).toHaveLength(0);
+    for (const body of bodies) expect(body.provider.order).toEqual(["deepinfra"]);
   });
 });

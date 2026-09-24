@@ -14,6 +14,7 @@ export interface ProviderRequest {
   reasoning?: string | null;
   enforceZdr?: boolean;
   routingProvider?: string | null;
+  routing?: Record<string, unknown>;
 }
 
 export interface FetchFn {

@@ -45,6 +45,7 @@ export interface SubmissionConfig {
    * `max_tokens` field). Falls back to the provider's `default_max_tokens`; when neither
    * is set, no limit is sent and the provider default applies. */
   max_output_tokens?: number;
+  provider_routing?: ProviderRoutingConfig;
   enforce_zdr?: boolean;
   interactive?: boolean;
   api_key_env?: string;
@@ -54,6 +55,17 @@ export interface SubmissionConfig {
   default_reasoning?: string;
   min_provider_uptime?: number;
   request_timeout?: number;
+}
+
+/** OpenRouter provider-routing fields, sent as the request's `provider` object. Values set
+ * here are passed through unchanged and override the ones Mega-Prompt derives itself (ZDR,
+ * require_parameters, the cheapest-healthy upstream order). */
+export interface ProviderRoutingConfig {
+  order?: string[];
+  allow_fallbacks?: boolean;
+  require_parameters?: boolean;
+  zdr?: boolean;
+  [key: string]: unknown;
 }
 
 export interface AgentToolConfig {
