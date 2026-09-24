@@ -397,10 +397,12 @@ export const runMastraAgent: AgentRunner = async (input) => {
     // study runner overrides this explicitly for reproducible experiments.
     maxSteps: toolsEnabled ? (input.config.agent?.max_steps ?? 100) : 1,
   };
-  if (input.reasoning && input.reasoning !== "none") options.modelSettings = { reasoning: input.reasoning };
+  // Reasoning is not set here: Mastra's modelSettings.reasoning has no effect with the
+  // installed AI SDK providers (see FUTURE-PLAN.md). It reaches the request only through
+  // input.modelRequest.reasoning -> buildReasoningBody, identically in both modes.
   // Passed on the initial stream() and every approve/decline continuation below (they
   // spread `options`), so each request of an agent run carries the same limit.
-  if (input.maxOutputTokens) options.modelSettings = { ...(options.modelSettings as object), maxOutputTokens: input.maxOutputTokens };
+  if (input.maxOutputTokens) options.modelSettings = { maxOutputTokens: input.maxOutputTokens };
 
   let streamOutput: any = await agent.stream(input.prompt, options as any);
   for (let attempt = 0; attempt < 32; attempt++) {

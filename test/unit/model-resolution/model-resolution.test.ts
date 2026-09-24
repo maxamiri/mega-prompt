@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { resolveProviderModel, withIdleTimeout } from "../../../src/model-resolution.ts";
+import { resolveProviderModel, resolveReasoning, withIdleTimeout } from "../../../src/model-resolution.ts";
 import type { ProviderConfig } from "../../../src/mega-prompt.ts";
 
 const CALL_OPTIONS = {
@@ -251,5 +251,26 @@ describe("withIdleTimeout", () => {
   test("passes through unchanged when idleTimeoutSeconds is falsy", () => {
     const fetchFn = mock(async () => new Response("ok"));
     expect(withIdleTimeout(fetchFn, 0)).toBe(fetchFn);
+  });
+});
+
+describe("resolveReasoning", () => {
+  const openrouter: ProviderConfig = { _name: "openrouter", adapter: "openrouter", endpoint: "https://openrouter.test/v1/chat/completions", api_key_env: null, supports: { reasoning: true } };
+  const anthropic: ProviderConfig = { _name: "anthropic", adapter: "anthropic", endpoint: "https://api.anthropic.test/v1/messages", api_key_env: null, supports: { reasoning: true } };
+
+  test("an explicit level is kept when the provider can send it", () => {
+    expect(resolveReasoning("high", openrouter)).toBe("high");
+    expect(resolveReasoning("none", openrouter)).toBeNull();
+  });
+
+  test("the native Anthropic adapter cannot send a level even with supports.reasoning", () => {
+    expect(() => resolveReasoning("high", anthropic)).toThrow("cannot send a reasoning level");
+    expect(resolveReasoning(undefined, anthropic)).toBeNull();
+    expect(resolveReasoning("none", anthropic)).toBeNull();
+  });
+
+  test("no provider endpoint (Mastra model string) means no reasoning path", () => {
+    expect(resolveReasoning(undefined, undefined)).toBeNull();
+    expect(() => resolveReasoning("low", undefined)).toThrow("cannot send a reasoning level");
   });
 });

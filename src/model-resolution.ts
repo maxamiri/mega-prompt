@@ -99,10 +99,40 @@ function adapterName(provider: ProviderConfig): string {
   return provider.adapter ?? provider._name ?? "provider";
 }
 
+/** Whether a reasoning level can reach this provider at all. Only the OpenAI-compatible
+ * request body carries one (see buildReasoningBody); the native Anthropic adapter and
+ * providers without `supports.reasoning` have no path for it (see FUTURE-PLAN.md). */
+export function canSendReasoning(provider: ProviderConfig | undefined): boolean {
+  return Boolean(provider?.endpoint && provider.supports?.reasoning && adapterName(provider) !== "anthropic");
+}
+
+/** The one place the reasoning level for a submission is decided, for both modes.
+ * `requested` is the user's explicit choice (--reasoning / MCP `reasoning`, then
+ * submission.reasoning, then submission.default_reasoning). An explicit level the provider
+ * cannot send is an error rather than being silently dropped. With nothing requested, the
+ * level defaults to the provider's `default_reasoning`, else "medium" — but only when the
+ * provider can send one; otherwise no reasoning is sent. Returns null for "no reasoning". */
+export function resolveReasoning(requested: string | null | undefined, provider: ProviderConfig | undefined): string | null {
+  if (requested) {
+    if (requested === "none") return null;
+    if (!canSendReasoning(provider)) {
+      const name = provider?._name ?? "(none)";
+      throw new Error(
+        `Reasoning level '${requested}' was requested, but provider '${name}' cannot send a reasoning level ` +
+        `(its supports.reasoning is not enabled). Use --reasoning none or remove submission.reasoning.`
+      );
+    }
+    return requested;
+  }
+  if (!canSendReasoning(provider)) return null;
+  const fallback = provider?.default_reasoning ?? "medium";
+  return fallback === "none" ? null : fallback;
+}
+
 /** Mirrors openai-compatible.ts's old prepareRequest: some gateways expect a top-level
  * `reasoning_effort` string, others a `{ reasoning: { effort } }` object. */
 function buildReasoningBody(provider: ProviderConfig, reasoning?: string | null): Record<string, unknown> {
-  if (!reasoning || !provider.supports?.reasoning) return {};
+  if (!reasoning || reasoning === "none" || !provider.supports?.reasoning) return {};
   return provider.settings?.reasoning_parameter === "reasoning_effort"
     ? { reasoning_effort: reasoning }
     : { reasoning: { effort: reasoning } };

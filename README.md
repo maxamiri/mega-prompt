@@ -335,7 +335,7 @@ when omitted), `to` (default `markdown`), `args`, `fallback` (`error` or
 | `mode` | `completion` (default) or `agent`. |
 | `provider` | Name of an entry in `providers.json`. |
 | `models` | Model IDs to submit to; omit for interactive selection. |
-| `reasoning` | `none`, `low`, `medium`, or `high` (default `high`). |
+| `reasoning` | `none`, `low`, `medium`, or `high`. Defaults to `medium` when the provider supports reasoning, otherwise `none`; see [Reasoning effort](#reasoning-effort). |
 | `interactive` | Allow interactive model selection when `models` is absent. |
 | `enforce_zdr` | Require zero-data-retention endpoints; defaults to the provider's setting. |
 | `min_provider_uptime` | Minimum OpenRouter upstream uptime, in percent (default 90). |
@@ -605,9 +605,26 @@ config (the override is appended to, not a replacement for, that guidance).
 If `models` is omitted in an interactive terminal, the tool can fetch and let
 you choose from the provider's model list. In completion mode, multiple models
 are submitted in parallel; agent mode runs them sequentially. `default_models`
-can provide a fallback model list, and the default reasoning level is `high`
-unless overridden by `reasoning`, the provider, or the CLI. Models and
-providers can also be overridden from the command line.
+can provide a fallback model list. Models and providers can also be
+overridden from the command line.
+
+### Reasoning effort
+
+The reasoning level is decided once per submission and sent the same way in
+both modes. An explicit level comes from `--reasoning`, then
+`submission.reasoning`, then `submission.default_reasoning`. With none of
+those set, the level is the provider's `default_reasoning`, else `medium`, but
+only when the provider can send one; otherwise no reasoning is sent.
+
+A provider can send a reasoning level when its `supports.reasoning` is `true`
+and it uses the OpenAI-compatible request path (OpenRouter and OpenAI in
+[`providers.json`](providers.json)). The level goes out as
+`{"reasoning": {"effort": "<level>"}}`, or as a flat `"reasoning_effort"`
+field when the provider sets `settings.reasoning_parameter: "reasoning_effort"`.
+Asking explicitly for a level the provider cannot send is an error, reported
+before any request is made; `none` is always accepted. Reasoning for the
+native Anthropic adapter, Google, and Ollama is not implemented yet; see
+[`FUTURE-PLAN.md`](FUTURE-PLAN.md).
 
 `enforce_zdr` defaults to the provider's setting; OpenRouter enables it by
 default in the supplied `providers.json`. Set `enforce_zdr` to `false` or use
@@ -667,7 +684,7 @@ to the OpenAI-compatible implementation.
 | `--exclude` | Comma-separated section tags to exclude. |
 | `--provider` | Override the configured provider. |
 | `--models` | Comma-separated model IDs to submit to. |
-| `--reasoning` | Set reasoning level: `none`, `low`, `medium`, or `high` (default `high`). |
+| `--reasoning` | Set reasoning level: `none`, `low`, `medium`, or `high` (default `medium` where supported). |
 | `--max-output-tokens` | Output-token limit per request; overrides `submission.max_output_tokens`. |
 | `--mode` | Execution mode: `completion` or `agent`. |
 | `--no-zdr` | Disable ZDR enforcement where supported. |

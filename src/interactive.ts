@@ -20,6 +20,7 @@ import {
   type AgentRunResult,
   type AgentToolEvent,
 } from "./agent.js";
+import { canSendReasoning, resolveReasoning } from "./model-resolution.js";
 
 export type ModelSelection = [string, string | null];
 
@@ -133,19 +134,22 @@ export async function promptModelSelection(
   const num = /^\d+$/.test(numRaw) && parseInt(numRaw, 10) > 0 ? parseInt(numRaw, 10) : 3;
 
   const selected: ModelSelection[] = [];
+  const levels = ["none", "low", "medium", "high"];
   for (let i = 0; i < num; i++) {
     console.log(`\n--- Selecting model ${i + 1} of ${num} ---`);
     const modelId = await interactiveModelPicker(modelsList, provCfg, "", promptFn);
 
+    // A provider that cannot send a reasoning level gets none, without asking.
+    if (!canSendReasoning(provCfg)) {
+      selected.push([modelId, null]);
+      continue;
+    }
+    const defaultIndex = Math.max(levels.indexOf(defaultReasoning), 0) + 1;
     console.log(`\nReasoning effort for '${modelId}':`);
-    console.log("  1. None (handled by model)");
-    console.log("  2. Low  3. Medium  4. High (Default)");
-    const r = await promptFn("Choice (1-4) [default: 4]: ");
-    let reasoning: string | null;
-    if (r === "1") reasoning = null;
-    else if (r === "2") reasoning = "low";
-    else if (r === "3") reasoning = "medium";
-    else reasoning = defaultReasoning !== "none" ? defaultReasoning : null;
+    console.log("  1. None (handled by model)  2. Low  3. Medium  4. High");
+    const r = await promptFn(`Choice (1-4) [default: ${defaultIndex}]: `);
+    const choice = /^[1-4]$/.test(r) ? levels[parseInt(r, 10) - 1] : defaultReasoning;
+    const reasoning = choice !== "none" ? choice : null;
 
     selected.push([modelId, reasoning]);
   }
@@ -171,8 +175,7 @@ export async function selectModelsLib(
   promptFn: PromptFn = defaultPrompt
 ): Promise<ModelSelection[]> {
   const supports = provCfg.supports ?? {};
-  const defaultReasoning = subCfg.reasoning || provCfg.default_reasoning || "high";
-  const reasoningValue = args.reasoning || defaultReasoning;
+  const reasoningValue = resolveReasoning(args.reasoning ?? subCfg.reasoning ?? subCfg.default_reasoning, provCfg) ?? "none";
 
   let modelsRaw: string[];
   if (args.models) {
@@ -580,7 +583,7 @@ async function handleAgentSubmissionLib(
       throw new Error(`${providerConfig.api_key_env} is not set.`);
     }
   }
-  const reasoning = args.reasoning ?? subCfg.reasoning ?? "high";
+  const reasoning = resolveReasoning(args.reasoning ?? subCfg.reasoning ?? subCfg.default_reasoning, providerConfig);
   const canPrompt = isTTY() && subCfg.interactive !== false;
   const approve = canPrompt
     ? async ({ model, toolCallId, runId }: { model: string; toolCallId?: string; runId?: string }) => {
@@ -624,8 +627,7 @@ async function handleAgentSubmissionLib(
     }
 
     selectedModels.push(model);
-    const reasoningStr = reasoning ?? "none";
-    const baseName = `mega-reply-${model.replace(/\//g, "-")}-${reasoningStr}-${timestamp}`;
+    const baseName = `mega-reply-${model.replace(/\//g, "-")}-${reasoning ?? "none"}-${timestamp}`;
     let result: AgentRunResult;
     try {
       result = await runner({
@@ -659,7 +661,7 @@ async function handleAgentSubmissionLib(
       errors.push(`[${model}] ${message}`);
       continue;
     }
-    const saved = saveAgentResult(result, model, reasoning === "none" ? null : reasoning, timestamp, outputDir);
+    const saved = saveAgentResult(result, model, reasoning, timestamp, outputDir);
     outputFiles.push(...saved.outputFiles);
     responseFiles.push(...saved.responseFiles);
     lastUsage = result.usage;

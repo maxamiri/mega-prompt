@@ -184,7 +184,7 @@ describe("interactive - selectModels", () => {
     
     const result = await selectModels(args, subCfg, SAMPLE_PROVIDER_CONFIG, mockFetch);
     
-    expect(result).toEqual([["model-a", "high"]]);
+    expect(result).toEqual([["model-a", "medium"]]);
   });
 
   test("selectModels uses default_models from submission config", async () => {
@@ -193,7 +193,7 @@ describe("interactive - selectModels", () => {
     
     const result = await selectModels(args, subCfg, SAMPLE_PROVIDER_CONFIG, mockFetch);
     
-    expect(result).toEqual([["model-b", "high"]]);
+    expect(result).toEqual([["model-b", "medium"]]);
   });
 
   test("selectModels uses args.reasoning over config", async () => {

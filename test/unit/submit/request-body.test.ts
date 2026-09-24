@@ -102,3 +102,58 @@ describe.each(["completion", "agent"] as Mode[])("%s mode request body", mode =>
     }
   });
 });
+
+describe.each(["completion", "agent"] as Mode[])("%s mode reasoning", mode => {
+  const expectedRequests = mode === "agent" ? 2 : 1;
+
+  test("--reasoning medium sends {reasoning: {effort: medium}} on every request", async () => {
+    const { bodies, result } = await captureBodies(mode, {}, {}, { reasoning: "medium" });
+    expect(result.success).toBe(true);
+    expect(bodies).toHaveLength(expectedRequests);
+    for (const body of bodies) {
+      expect(body.reasoning).toEqual({ effort: "medium" });
+      expect(body).not.toHaveProperty("reasoning_effort");
+    }
+  });
+
+  test("reasoning_parameter selects the flat reasoning_effort form", async () => {
+    const { bodies } = await captureBodies(mode, { reasoning: "high" }, { settings: { reasoning_parameter: "reasoning_effort" } });
+    expect(bodies).toHaveLength(expectedRequests);
+    for (const body of bodies) {
+      expect(body.reasoning_effort).toBe("high");
+      expect(body).not.toHaveProperty("reasoning");
+    }
+  });
+
+  test("defaults to medium when nothing is requested and the provider supports reasoning", async () => {
+    const { bodies } = await captureBodies(mode);
+    for (const body of bodies) expect(body.reasoning).toEqual({ effort: "medium" });
+  });
+
+  test("the provider's default_reasoning overrides the medium default", async () => {
+    const { bodies } = await captureBodies(mode, {}, { default_reasoning: "low" });
+    for (const body of bodies) expect(body.reasoning).toEqual({ effort: "low" });
+  });
+
+  test("reasoning none sends no reasoning field", async () => {
+    const { bodies } = await captureBodies(mode, { reasoning: "none" });
+    expect(bodies).toHaveLength(expectedRequests);
+    for (const body of bodies) {
+      expect(body).not.toHaveProperty("reasoning");
+      expect(body).not.toHaveProperty("reasoning_effort");
+    }
+  });
+
+  test("sends no reasoning by default when the provider cannot send it", async () => {
+    const { bodies, result } = await captureBodies(mode, {}, { supports: { reasoning: false } });
+    expect(result.success).toBe(true);
+    for (const body of bodies) expect(body).not.toHaveProperty("reasoning");
+  });
+
+  test("an explicit level the provider cannot send fails before any request", async () => {
+    const { bodies, result } = await captureBodies(mode, { reasoning: "high" }, { supports: { reasoning: false } });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("cannot send a reasoning level");
+    expect(bodies).toHaveLength(0);
+  });
+});
