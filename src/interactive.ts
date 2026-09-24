@@ -323,7 +323,7 @@ async function runAndSaveGeneration(
   pricingMap: Map<string, [number, number]>,
   fetchFn: typeof fetch | undefined,
   agentRunner: AgentRunner,
-  onToken?: (modelId: string, text: string) => void
+  onToken?: (modelId: string, text: string, kind?: "text" | "reasoning") => void
 ): Promise<{ success: boolean; outputFiles: string[]; responsePath?: string; usage?: Record<string, unknown>; error?: string }> {
   const provName = provCfg._name ?? "api";
   const label = `[${job.modelId} @ ${provName}]`;
@@ -342,7 +342,8 @@ async function runAndSaveGeneration(
       toolsEnabled: false,
       modelRequest: { enforceZdr: job.enforceZdr, reasoning: job.reasoning, routingProvider: job.routingProvider },
       idleTimeoutSeconds: subCfg.request_timeout,
-      onToken: onToken ? (text) => onToken(job.modelId, text) : undefined,
+      showReasoning: subCfg.show_reasoning,
+      onToken: onToken ? (text, kind) => onToken(job.modelId, text, kind) : undefined,
     });
   } catch (e: any) {
     // AI SDK request failures (AI_APICallError) carry the HTTP status/raw body separately
@@ -408,7 +409,7 @@ export async function checkAndSubmitLib(
   fetchFn?: typeof fetch,
   agentRunner: AgentRunner = runMastraAgent,
   promptFn: PromptFn = defaultPrompt,
-  onToken?: (modelId: string, text: string) => void
+  onToken?: (modelId: string, text: string, kind?: "text" | "reasoning") => void
 ): Promise<CheckAndSubmitResult> {
   const supports = provCfg.supports ?? {};
   const zdrModels = supports.zdr ? await fetchZdrModelIds(provCfg, fetchFn) : null;
@@ -546,7 +547,7 @@ async function handleAgentSubmissionLib(
   runner: AgentRunner = runMastraAgent,
   promptFn: PromptFn = defaultPrompt,
   fetchFn?: typeof fetch,
-  onToken?: (modelId: string, text: string) => void,
+  onToken?: (modelId: string, text: string, kind?: "text" | "reasoning") => void,
   onToolEvent?: (modelId: string, event: AgentToolEvent) => void
 ): Promise<HandleSubmissionResult> {
   const subCfg = cfg.submission ?? {};
@@ -590,6 +591,7 @@ async function handleAgentSubmissionLib(
   const responseFiles: string[] = [];
   const selectedModels: string[] = [];
   const skippedModels: string[] = [];
+  const errors: string[] = [];
   let lastUsage: Record<string, unknown> | undefined;
   for (const rawModel of models) {
     // When a provider config with a real endpoint was resolved, model resolution
@@ -615,19 +617,40 @@ async function handleAgentSubmissionLib(
     }
 
     selectedModels.push(model);
-    const result = await runner({
-      prompt,
-      model,
-      reasoning,
-      config: cfg,
-      providerConfig,
-      approve,
-      fetch: fetchFn,
-      modelRequest: { enforceZdr, reasoning, routingProvider },
-      idleTimeoutSeconds: subCfg.request_timeout,
-      onToken: onToken ? (text) => onToken(model, text) : undefined,
-      onToolEvent: onToolEvent ? (event) => onToolEvent(model, event) : undefined,
-    });
+    const reasoningStr = reasoning ?? "none";
+    const baseName = `mega-reply-${model.replace(/\//g, "-")}-${reasoningStr}-${timestamp}`;
+    let result: AgentRunResult;
+    try {
+      result = await runner({
+        prompt,
+        model,
+        reasoning,
+        config: cfg,
+        providerConfig,
+        approve,
+        fetch: fetchFn,
+        modelRequest: { enforceZdr, reasoning, routingProvider },
+        idleTimeoutSeconds: subCfg.request_timeout,
+        showReasoning: subCfg.show_reasoning,
+        onToken: onToken ? (text, kind) => onToken(model, text, kind) : undefined,
+        onToolEvent: onToolEvent ? (event) => onToolEvent(model, event) : undefined,
+      });
+    } catch (e: any) {
+      // Mirrors the debug-file behavior completion mode's runAndSaveGeneration has always
+      // had: surface AI_APICallError's HTTP status/raw body (often absent from `.message`
+      // for a non-JSON error body) and persist it, instead of the error only reaching the
+      // caller as a string and never touching disk.
+      const message = e?.statusCode
+        ? `HTTP ${e.statusCode}${e.responseBody ? `\n\n${e.responseBody}` : e.message ? `\n\n${e.message}` : ""}`
+        : (e.message ?? String(e));
+      console.log(`[${model}] Error: ${message}`);
+      const debugPath = join(outputDir, `${baseName}_debug.txt`);
+      writeFileSync(debugPath, message);
+      console.log(`[${model}] Saved raw response to ${debugPath}`);
+      outputFiles.push(debugPath);
+      errors.push(`[${model}] ${message}`);
+      continue;
+    }
     const saved = saveAgentResult(result, model, reasoning === "none" ? null : reasoning, timestamp, outputDir);
     outputFiles.push(...saved.outputFiles);
     responseFiles.push(...saved.responseFiles);
@@ -656,7 +679,19 @@ async function handleAgentSubmissionLib(
     };
   }
 
-  return { success: true, provider, models: selectedModels, outputFiles, responseFiles, usage: lastUsage };
+  if (errors.length > 0 && errors.length === selectedModels.length) {
+    return { success: false, provider, models: selectedModels, outputFiles, responseFiles, usage: lastUsage, error: errors.join("; ") };
+  }
+
+  return {
+    success: true,
+    provider,
+    models: selectedModels,
+    outputFiles,
+    responseFiles,
+    usage: lastUsage,
+    error: errors.length > 0 ? errors.join("; ") : undefined,
+  };
 }
 
 export async function handleSubmissionLib(
@@ -669,7 +704,7 @@ export async function handleSubmissionLib(
   fetchFn?: typeof fetch,
   promptFn: PromptFn = defaultPrompt,
   agentRunner: AgentRunner = runMastraAgent,
-  onToken?: (modelId: string, text: string) => void,
+  onToken?: (modelId: string, text: string, kind?: "text" | "reasoning") => void,
   onToolEvent?: (modelId: string, event: AgentToolEvent) => void
 ): Promise<HandleSubmissionResult> {
   if ((args.mode ?? cfg.submission?.mode ?? "completion") === "agent") {
@@ -733,7 +768,7 @@ export async function handleSubmission(
   fetchFn?: typeof fetch,
   promptFn: PromptFn = defaultPrompt,
   agentRunner: AgentRunner = runMastraAgent,
-  onToken?: (modelId: string, text: string) => void,
+  onToken?: (modelId: string, text: string, kind?: "text" | "reasoning") => void,
   onToolEvent?: (modelId: string, event: AgentToolEvent) => void
 ): Promise<void> {
   const result = await handleSubmissionLib(prompt, args, cfg, timestamp, outputDir, providers, fetchFn, promptFn, agentRunner, onToken, onToolEvent);

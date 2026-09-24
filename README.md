@@ -339,6 +339,7 @@ when omitted), `to` (default `markdown`), `args`, `fallback` (`error` or
 | `enforce_zdr` | Require zero-data-retention endpoints; defaults to the provider's setting. |
 | `min_provider_uptime` | Minimum OpenRouter upstream uptime, in percent (default 90). |
 | `request_timeout` | Idle timeout in seconds (default 900); see [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm). |
+| `show_reasoning` | Stream reasoning deltas to the terminal as `[model:reasoning]` lines alongside the answer (default `false`). |
 | `default_models` / `default_reasoning` | Fallbacks used when `models` / `reasoning` are absent. |
 | `api_key_env` / `endpoint` / `models_endpoint` | Inline provider settings, usable without a `providers.json` entry. |
 
@@ -708,7 +709,8 @@ input paths, which are resolved from the config file's directory:
 - `mega-reply-{model}-{reasoning}-{timestamp}.txt` — an LLM response;
 - `mega-reply-{model}-{reasoning}-{timestamp}_think.txt` — a returned reasoning trace, if present;
 - `mega-reply-{model}-{reasoning}-{timestamp}_agent.json` — agent tool calls, results, steps, and usage;
-- `mega-reply-{model}-{reasoning}-{timestamp}_debug.txt` — failure details when a request fails.
+- `mega-reply-{model}-{reasoning}-{timestamp}_debug.txt` — failure details when a request fails. In both modes a
+  failing model does not stop the run; the submission fails only if every model fails.
 
 The timestamp format is ISO-like UTC time with colons and periods replaced by
 hyphens, for example `2026-08-21T22-45-44`.

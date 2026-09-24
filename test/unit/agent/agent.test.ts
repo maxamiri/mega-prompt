@@ -228,3 +228,109 @@ test("agent mode uses a configured local endpoint for a tool continuation", asyn
     else process.env.TEST_AGENT_KEY = previous;
   }
 });
+
+describe("agent reasoning stream", () => {
+  const streamWithReasoning = () =>
+    mock(async () =>
+      sseChatResponse([
+        { choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "thinking" }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: { content: "answer" }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      ])
+    );
+
+  const run = async (showReasoning: boolean | undefined) => {
+    const previous = process.env.TEST_AGENT_KEY;
+    process.env.TEST_AGENT_KEY = "test-key";
+    const tokens: Array<[string, string | undefined]> = [];
+    try {
+      await runMastraAgent({
+        prompt: "Answer.",
+        model: "openrouter/test-model",
+        reasoning: null,
+        config: agentConfig(),
+        providerConfig: { endpoint: "http://127.0.0.1:1/v1/chat/completions", api_key_env: "TEST_AGENT_KEY" },
+        fetch: streamWithReasoning() as unknown as typeof fetch,
+        showReasoning,
+        onToken: (text, kind) => tokens.push([text, kind]),
+      });
+    } finally {
+      if (previous === undefined) delete process.env.TEST_AGENT_KEY;
+      else process.env.TEST_AGENT_KEY = previous;
+    }
+    return tokens;
+  };
+
+  test("reasoning deltas are dropped by default", async () => {
+    const tokens = await run(undefined);
+    expect(tokens.map(([text]) => text).join("")).toBe("answer");
+    expect(tokens.every(([, kind]) => kind !== "reasoning")).toBe(true);
+  });
+
+  test("reasoning deltas are forwarded and tagged when showReasoning is set", async () => {
+    const tokens = await run(true);
+    expect(tokens.filter(([, kind]) => kind === "reasoning").map(([text]) => text).join("")).toBe("thinking");
+    expect(tokens.filter(([, kind]) => kind !== "reasoning").map(([text]) => text).join("")).toBe("answer");
+  });
+});
+
+describe("agent submission failures", () => {
+  const configFor = (models: string[]) =>
+    createMockFS({
+      "/repo/config.json": JSON.stringify({
+        name: "agent failures",
+        main_prompt: "Inspect the supplied code.",
+        sections: [{ tag: "source", type: "single", path: "main.ts" }],
+        submission: { mode: "agent", provider: "openrouter", models, interactive: false },
+      }),
+      "/repo/main.ts": "export const value = 1;",
+    });
+  const failing = (model: string) => Object.assign(new Error("boom"), model === "bad/model" ? { statusCode: 502, responseBody: "upstream down" } : {});
+
+  test("a failing model writes a debug file and the remaining models still run", async () => {
+    const outputDir = createTempDir("mega-agent-failure-");
+    try {
+      const runner = mock(async (input: { model: string }): Promise<AgentRunResult> => {
+        if (input.model.includes("bad/model")) throw failing("bad/model");
+        return { status: "completed", text: "ok", toolCalls: [], toolResults: [], steps: [] };
+      });
+      const result = await runMegaInternal(
+        { config: "/repo/config.json", mode: "agent", outputDir, noZdr: false },
+        configFor(["bad/model", "good/model"]),
+        undefined,
+        async () => new Response("{}"),
+        runner as any
+      );
+      expect(runner).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(true);
+      expect(result.error).toContain("HTTP 502");
+      const debug = readdirSync(outputDir).find(name => name.endsWith("_debug.txt"));
+      expect(debug).toBeDefined();
+      expect(readFileSync(`${outputDir}/${debug}`, "utf-8")).toContain("upstream down");
+      expect(result.responseFiles).toHaveLength(1);
+    } finally {
+      cleanupTempDir(outputDir);
+    }
+  });
+
+  test("the submission fails when every model fails", async () => {
+    const outputDir = createTempDir("mega-agent-failure-");
+    try {
+      const runner = mock(async (): Promise<AgentRunResult> => {
+        throw new Error("boom");
+      });
+      const result = await runMegaInternal(
+        { config: "/repo/config.json", mode: "agent", outputDir, noZdr: false },
+        configFor(["a/model", "b/model"]),
+        undefined,
+        async () => new Response("{}"),
+        runner
+      );
+      expect(result.success).toBe(false);
+      expect(result.error).toContain("boom");
+      expect(readdirSync(outputDir).filter(name => name.endsWith("_debug.txt"))).toHaveLength(2);
+    } finally {
+      cleanupTempDir(outputDir);
+    }
+  });
+});

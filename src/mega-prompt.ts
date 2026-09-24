@@ -37,6 +37,10 @@ export interface SubmissionConfig {
   provider?: string;
   models?: string[];
   reasoning?: "none" | "low" | "medium" | "high";
+  /** Forward reasoning-delta chunks to onToken as they stream in, alongside the normal
+   * answer text. Off by default: reasoning traces are verbose and, for some providers,
+   * not meant for display. */
+  show_reasoning?: boolean;
   enforce_zdr?: boolean;
   interactive?: boolean;
   api_key_env?: string;

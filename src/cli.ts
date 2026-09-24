@@ -235,16 +235,22 @@ export async function main() {
   // used to print a `[model]` tag per token) and a fresh tag only appears after a real
   // newline in the model's own output or after a tool-event line interrupts it.
   const lineOpen: Record<string, boolean> = {};
+  const lineKind: Record<string, "text" | "reasoning"> = {};
   const closeLine = (modelId: string) => {
     if (lineOpen[modelId]) {
       process.stdout.write("\n");
       lineOpen[modelId] = false;
     }
   };
-  const onToken = (modelId: string, text: string) => {
+  // `kind` is only ever "reasoning" when submission.show_reasoning is set (see
+  // agent.ts's drainTextStream); a kind change mid-stream forces a line break so the
+  // right tag reopens instead of silently mixing reasoning and answer text on one line.
+  const onToken = (modelId: string, text: string, kind: "text" | "reasoning" = "text") => {
+    if (lineOpen[modelId] && lineKind[modelId] !== kind) closeLine(modelId);
     if (!lineOpen[modelId]) {
-      process.stdout.write(`[${modelId}] `);
+      process.stdout.write(kind === "reasoning" ? `[${modelId}:reasoning] ` : `[${modelId}] `);
       lineOpen[modelId] = true;
+      lineKind[modelId] = kind;
     }
     process.stdout.write(text);
     if (text.endsWith("\n")) lineOpen[modelId] = false;

@@ -64,8 +64,13 @@ export interface AgentRunnerInput {
   toolsEnabled?: boolean;
   /** Invoked with each text chunk as the model streams its response, so callers (CLI
    * live output, MCP progress notifications) can observe progress without knowing
-   * anything about Mastra. Never invoked if the run has no tokens to stream. */
-  onToken?: (text: string) => void;
+   * anything about Mastra. Never invoked if the run has no tokens to stream. `kind` is
+   * "reasoning" for a reasoning-delta chunk (only forwarded when `showReasoning` is
+   * true) and omitted/"text" for the model's actual answer text. */
+  onToken?: (text: string, kind?: "text" | "reasoning") => void;
+  /** When true, reasoning-delta chunks are forwarded to onToken (tagged "reasoning")
+   * instead of being silently dropped. Defaults to false. */
+  showReasoning?: boolean;
   /** Invoked live as local tools are called, return, or fail while the model streams —
    * lets callers (CLI live output) show what the agent is actually doing instead of just
    * the text tokens. Never invoked in completion mode (no tools registered). */
@@ -275,19 +280,25 @@ function summarizeSteps(value: unknown): unknown[] {
  * call/result/error chunks to onToolEvent as they arrive. Consuming the stream is what drives
  * the run to completion — the promise-based aggregate getters below (`.text`, `.usage`, etc.)
  * only resolve once the underlying stream is drained. Reading fullStream instead of the
- * narrower textStream is what makes tool-call visibility possible; unrecognized chunk types
- * (reasoning deltas, step markers, etc.) are silently skipped rather than treated as an error,
- * since this is a live progress feed, not a strict protocol parser. */
+ * narrower textStream is what makes tool-call visibility possible; reasoning-delta chunks are
+ * only forwarded when `showReasoning` is set (off by default, tagged "reasoning" so callers can
+ * tell them apart from answer text) and other unrecognized chunk types (step markers, etc.) are
+ * silently skipped rather than treated as an error, since this is a live progress feed, not a
+ * strict protocol parser. */
 async function drainTextStream(
   streamOutput: any,
-  onToken?: (text: string) => void,
-  onToolEvent?: (event: AgentToolEvent) => void
+  onToken?: (text: string, kind?: "text" | "reasoning") => void,
+  onToolEvent?: (event: AgentToolEvent) => void,
+  showReasoning = false
 ): Promise<void> {
   for await (const chunk of streamOutput.fullStream) {
     const payload = chunk?.payload ?? {};
     switch (chunk?.type) {
       case "text-delta":
         if (payload.text) onToken?.(payload.text);
+        break;
+      case "reasoning-delta":
+        if (showReasoning && payload.text) onToken?.(payload.text, "reasoning");
         break;
       case "tool-call":
         onToolEvent?.({ type: "call", toolName: payload.toolName, toolCallId: payload.toolCallId, args: payload.args });
@@ -388,7 +399,7 @@ export const runMastraAgent: AgentRunner = async (input) => {
 
   let streamOutput: any = await agent.stream(input.prompt, options as any);
   for (let attempt = 0; attempt < 32; attempt++) {
-    await drainTextStream(streamOutput, input.onToken, input.onToolEvent);
+    await drainTextStream(streamOutput, input.onToken, input.onToolEvent, input.showReasoning);
     const result = await normalizeStreamOutput(streamOutput);
     if (result.status !== "pending_approval" || !input.approve) return result;
     const approved = await input.approve({ model: input.model, runId: result.runId, toolCallId: result.toolCallId });
