@@ -301,6 +301,7 @@ Every configuration is a single JSON object with these top-level fields:
 | `output_dir` | no | Where bundles and replies are written (default `output`). |
 | `submission` | no | Submission settings; omit for assembly only. |
 | `agent` | no | Agent-mode instructions, step budget, and tool permissions. |
+| `completion` | no | Completion-mode settings; see [The `completion` block](#the-completion-block). |
 | `converters` | no | Custom document-converter command templates. |
 | `known` | no | Already-settled context the recipient should not re-litigate. |
 
@@ -366,18 +367,30 @@ others are off until enabled and require approval unless `require_approval` is
 set to `false`. See [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm)
 for the security implications.
 
+### The `completion` block
+
+Used when `submission.mode` is `completion` (the default):
+
+| Key | Description |
+|---|---|
+| `instructions` | System prompt for completion mode, replacing the default ("Answer the user's request from the content provided in the prompt. Follow the task instructions and any requested output format."). |
+
+Completion mode registers no tools, so neither its default system prompt nor
+its bundle preamble mentions tools.
+
 ## How a prompt is built
 
 The tool starts with `main_prompt`, adds a `[BUNDLE INSTRUCTIONS]` preamble,
 then appends the selected sections in the order they appear in `sections`.
 The preamble tells the recipient that the following text is a selected,
 preassembled input snapshot, explains the `<tag>` and `<file path="...">`
-wrappers, and says not to reread bundled files with tools unless content is
-missing, truncated, or needs post-edit verification. If the `read` tool is
-unavailable, it explicitly says not to try to read the files again because they
-are already included. If `write` or `edit` is unavailable for a file-change
-task, it tells the recipient to describe the proposed changes using unified diff
-syntax rather than claim the files were changed. Each section is wrapped in a
+wrappers, and gives guidance for the resolved mode only. In completion mode it
+says that files cannot be changed in this run and asks for the task's output
+format (unified diff syntax when requested) instead of a claim that files were
+changed; it does not mention tools. In agent mode it names the enabled tools,
+says to use `read` only for missing, truncated, or post-edit content, says not
+to reread bundled files when `read` is off, and asks for the diff fallback when
+neither `write` nor `edit` is on. Each section is wrapped in a
 tag such as `<source>...</source>`. Paths are resolved relative to the JSON
 config file.
 

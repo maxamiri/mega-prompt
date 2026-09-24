@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { buildAgentInstructions, createLocalTools, normalizeAgentModel } from "../../../src/agent.ts";
+import { buildAgentInstructions, buildCompletionInstructions, createLocalTools, normalizeAgentModel } from "../../../src/agent.ts";
 import type { AgentFileOps, AgentRunResult } from "../../../src/agent.ts";
 import type { MegaPromptConfig } from "../../../src/mega-prompt.ts";
 import { runMegaInternal } from "../../../src/mcp.ts";
@@ -332,5 +332,46 @@ describe("agent submission failures", () => {
     } finally {
       cleanupTempDir(outputDir);
     }
+  });
+});
+
+describe("completion instructions", () => {
+  test("the default completion system prompt does not mention tools", () => {
+    const text = buildCompletionInstructions(undefined);
+    expect(text.toLowerCase()).not.toMatch(/tool|inspect|test/);
+  });
+
+  test("completion.instructions replaces the default", () => {
+    expect(buildCompletionInstructions({ instructions: "Review only." })).toBe("Review only.");
+  });
+
+  test("a completion-mode request carries the completion system prompt, not the agent one", async () => {
+    const previous = process.env.TEST_AGENT_KEY;
+    process.env.TEST_AGENT_KEY = "test-key";
+    const bodies: any[] = [];
+    const fetchFn = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")));
+      return sseChatResponse([
+        { choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      ]);
+    });
+    try {
+      await runMastraAgent({
+        prompt: "Answer.",
+        model: "test-model",
+        reasoning: null,
+        toolsEnabled: false,
+        config: { ...agentConfig({ tools: { read: { enabled: true } } }), completion: { instructions: "Completion only." } },
+        providerConfig: { endpoint: "http://127.0.0.1:1/v1/chat/completions", api_key_env: "TEST_AGENT_KEY" },
+        fetch: fetchFn as unknown as typeof fetch,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.TEST_AGENT_KEY;
+      else process.env.TEST_AGENT_KEY = previous;
+    }
+    const system = bodies[0].messages.find((message: any) => message.role === "system");
+    expect(system.content).toBe("Completion only.");
+    expect(bodies[0]).not.toHaveProperty("tools");
   });
 });

@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   AgentConfig,
   AgentToolConfig,
+  CompletionConfig,
   MegaPromptConfig,
   ProviderConfig,
   SpawnSyncFn,
@@ -355,9 +356,17 @@ function filePathContractNote(config: AgentConfig | undefined): string | null {
   return 'The user prompt may already contain a selected input bundle. Treat the contents inside <file path="...">...</file> blocks as the primary source of context and use them directly; do not call read merely to retrieve a file that is already shown. If the read tool is unavailable, do not try to read these files again; they are already included in the prompt. If write or edit tools are unavailable and the task asks you to create or modify files, do not claim that you changed them; describe the proposed changes using unified diff syntax. The path is relative to the Mega-Prompt configuration root and is exactly what you should pass as the `path` argument to read, write, or edit when a tool call is needed. Use tools for inputs not included in the bundle, truncated content, or verification after an edit.';
 }
 
-export function buildAgentInstructions(config: AgentConfig | undefined, toolsEnabled = true): string {
+const DEFAULT_COMPLETION_INSTRUCTIONS = "Answer the user's request from the content provided in the prompt. Follow the task instructions and any requested output format.";
+
+/** Completion mode's system prompt. Completion mode registers no tools, so unlike
+ * buildAgentInstructions it never mentions tools, inspection, or running tests. */
+export function buildCompletionInstructions(config: CompletionConfig | undefined): string {
+  return config?.instructions ?? DEFAULT_COMPLETION_INSTRUCTIONS;
+}
+
+export function buildAgentInstructions(config: AgentConfig | undefined): string {
   const base = config?.instructions ?? "Complete the user's task using the available file and command tools. Inspect before modifying files and verify changes with tests when appropriate.";
-  const contractNote = toolsEnabled ? filePathContractNote(config) : null;
+  const contractNote = filePathContractNote(config);
   return contractNote ? `${base}\n\n${contractNote}` : base;
 }
 
@@ -376,7 +385,7 @@ export const runMastraAgent: AgentRunner = async (input) => {
   const agent = new Agent({
     id: `mega-prompt-agent-${Date.now()}`,
     name: "mega-prompt-agent",
-    instructions: buildAgentInstructions(input.config.agent, toolsEnabled),
+    instructions: toolsEnabled ? buildAgentInstructions(input.config.agent) : buildCompletionInstructions(input.config.completion),
     model,
     tools: (toolsEnabled ? createLocalTools({ ...input, spawnSync }) : {}) as any,
   } as any);

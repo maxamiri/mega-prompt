@@ -521,26 +521,49 @@ describe("mega-prompt - Prompt Assembly", () => {
     expect(result).toContain("<a> — Important context");
   });
 
+  const bundledFileConfig = (extra: Record<string, unknown> = {}) => ({
+    ...SAMPLE_CONFIG,
+    _config_dir: "/config",
+    sections: [{ tag: "a", type: "single" as const, path: "a.txt", impact: "Important context" }],
+    ...extra,
+  });
+  const bundledFs = () => createMockFS({ "/config/a.txt": "Content A" });
+
   test("assemblePrompt explains that selected files are already bundled", () => {
-    const testConfig = { ...SAMPLE_CONFIG, _config_dir: "/config" };
-    const testFs = createMockFS({
-      "/config/a.txt": "Content A",
-    });
-    const cfg = {
-      ...testConfig,
-      sections: [
-        { tag: "a", type: "single" as const, path: "a.txt", impact: "Important context" },
-      ],
-    };
-    const result = assemblePrompt(cfg, new Set(["a"]), testFs);
+    const result = assemblePrompt(bundledFileConfig(), new Set(["a"]), bundledFs());
     expect(result).toContain("[BUNDLE INSTRUCTIONS]");
     expect(result).toContain("preassembled snapshot of the configured input files");
-    expect(result).toContain("do not fetch or reread an item merely to retrieve content that is shown below");
-    expect(result).toContain("If the read tool is unavailable, do not try to read these files again; they are already included below");
-    expect(result).toContain("If write or edit tools are unavailable and the task asks you to create or modify files");
     expect(result).toContain("using unified diff syntax");
     expect(result).toContain('<file path="a.txt">');
     expect(result.indexOf("[BUNDLE INSTRUCTIONS]")).toBeLessThan(result.indexOf('<file path="a.txt">'));
+  });
+
+  test("the completion-mode preamble does not mention tools", () => {
+    const result = assemblePrompt(bundledFileConfig({ submission: { mode: "completion" } }), new Set(["a"]), bundledFs());
+    const preamble = result.slice(result.indexOf("[BUNDLE INSTRUCTIONS]"), result.indexOf("[/BUNDLE INSTRUCTIONS]"));
+    expect(preamble).toContain("Execution mode: one-shot completion");
+    expect(preamble).toContain("do not claim that they were made");
+    expect(preamble.toLowerCase()).not.toContain("tool");
+    expect(preamble).not.toContain("reread");
+  });
+
+  test("the agent-mode preamble names the enabled tools without conditionals", () => {
+    const readOnly = assemblePrompt(bundledFileConfig({ submission: { mode: "agent" } }), new Set(["a"]), bundledFs());
+    expect(readOnly).toContain("agent run with these tools: read.");
+    expect(readOnly).toContain("do not fetch or reread an item merely to retrieve content that is shown below");
+    expect(readOnly).toContain("Use the read tool only for inputs not included here");
+    expect(readOnly).toContain("There are no write or edit tools");
+    expect(readOnly).not.toContain("If a read tool is available");
+    expect(readOnly).not.toContain("are unavailable");
+
+    const full = assemblePrompt(
+      bundledFileConfig({ submission: { mode: "agent" }, agent: { tools: { read: { enabled: false }, bash: { enabled: true }, edit: { enabled: true } } } }),
+      new Set(["a"]),
+      bundledFs()
+    );
+    expect(full).toContain("agent run with these tools: bash, edit.");
+    expect(full).toContain("There is no read tool");
+    expect(full).not.toContain("There are no write or edit tools");
   });
 
   test("assemblePrompt does not inject roles when disabled", () => {
