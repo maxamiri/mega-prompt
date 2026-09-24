@@ -71,6 +71,8 @@ export interface AgentRunnerInput {
   /** When true, reasoning-delta chunks are forwarded to onToken (tagged "reasoning")
    * instead of being silently dropped. Defaults to false. */
   showReasoning?: boolean;
+  /** Output-token limit for every request of the run; omitted from the request when unset. */
+  maxOutputTokens?: number;
   /** Invoked live as local tools are called, return, or fail while the model streams —
    * lets callers (CLI live output) show what the agent is actually doing instead of just
    * the text tokens. Never invoked in completion mode (no tools registered). */
@@ -396,6 +398,9 @@ export const runMastraAgent: AgentRunner = async (input) => {
     maxSteps: toolsEnabled ? (input.config.agent?.max_steps ?? 100) : 1,
   };
   if (input.reasoning && input.reasoning !== "none") options.modelSettings = { reasoning: input.reasoning };
+  // Passed on the initial stream() and every approve/decline continuation below (they
+  // spread `options`), so each request of an agent run carries the same limit.
+  if (input.maxOutputTokens) options.modelSettings = { ...(options.modelSettings as object), maxOutputTokens: input.maxOutputTokens };
 
   let streamOutput: any = await agent.stream(input.prompt, options as any);
   for (let attempt = 0; attempt < 32; attempt++) {

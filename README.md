@@ -187,6 +187,7 @@ Both tools accept the same arguments:
 | `models` | string or string[] | No | Model IDs to submit to, as a comma-separated string or array |
 | `reasoning` | string | No | Reasoning level: `none`, `low`, `medium`, `high` |
 | `noZdr` | boolean | No | Disable Zero Data Retention enforcement |
+| `maxOutputTokens` | integer | No | Output-token limit per request (overrides `submission.max_output_tokens`) |
 | `dryRun` | boolean | No | Assemble and save bundle only, do not submit to LLM |
 | `outputDir` | string | No | Override output directory for bundle and responses |
 | `known` | string | No | Enable the `<known>` block with this path as its body, overriding the config |
@@ -339,6 +340,7 @@ when omitted), `to` (default `markdown`), `args`, `fallback` (`error` or
 | `enforce_zdr` | Require zero-data-retention endpoints; defaults to the provider's setting. |
 | `min_provider_uptime` | Minimum OpenRouter upstream uptime, in percent (default 90). |
 | `request_timeout` | Idle timeout in seconds (default 900); see [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm). |
+| `max_output_tokens` | Output-token limit sent as `max_tokens` on every request, in both modes. Falls back to the provider's `default_max_tokens`; when neither is set, no limit is sent. |
 | `show_reasoning` | Stream reasoning deltas to the terminal as `[model:reasoning]` lines alongside the answer (default `false`). |
 | `default_models` / `default_reasoning` | Fallbacks used when `models` / `reasoning` are absent. |
 | `api_key_env` / `endpoint` / `models_endpoint` | Inline provider settings, usable without a `providers.json` entry. |
@@ -666,6 +668,7 @@ to the OpenAI-compatible implementation.
 | `--provider` | Override the configured provider. |
 | `--models` | Comma-separated model IDs to submit to. |
 | `--reasoning` | Set reasoning level: `none`, `low`, `medium`, or `high` (default `high`). |
+| `--max-output-tokens` | Output-token limit per request; overrides `submission.max_output_tokens`. |
 | `--mode` | Execution mode: `completion` or `agent`. |
 | `--no-zdr` | Disable ZDR enforcement where supported. |
 | `--show-models` | Fetch and display models for a provider. |

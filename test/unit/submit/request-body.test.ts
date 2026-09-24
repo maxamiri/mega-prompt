@@ -1,0 +1,104 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { handleSubmissionLib } from "../../../src/interactive.ts";
+import type { MegaPromptConfig, ProviderConfig, SubmissionConfig } from "../../../src/mega-prompt.ts";
+import { cleanupTempDir, createTempDir, sseChatResponse } from "../../test-utils.ts";
+
+// Asserts on the JSON body of every chat-completions request, in both modes. Agent mode
+// is driven through one tool call so that it issues two requests; each must carry the
+// same settings as the single completion-mode request.
+
+const PROVIDER: ProviderConfig = {
+  adapter: "openrouter",
+  endpoint: "https://openrouter.test/api/v1/chat/completions",
+  api_key_env: "REQUEST_BODY_TEST_KEY",
+  supports: { reasoning: true, zdr: false, provider_routing: false, context_length: false },
+  _name: "openrouter",
+};
+
+type Mode = "completion" | "agent";
+
+let root: string;
+let outputDir: string;
+beforeEach(() => {
+  root = createTempDir("mega-request-body-");
+  outputDir = createTempDir("mega-request-body-out-");
+  writeFileSync(`${root}/main.ts`, "export const value = 1;\n");
+  process.env.REQUEST_BODY_TEST_KEY = "test-key";
+});
+afterEach(() => {
+  cleanupTempDir(root);
+  cleanupTempDir(outputDir);
+  delete process.env.REQUEST_BODY_TEST_KEY;
+});
+
+async function captureBodies(
+  mode: Mode,
+  submission: Partial<SubmissionConfig> = {},
+  provider: Partial<ProviderConfig> = {},
+  args: { reasoning?: string } = {}
+): Promise<{ bodies: any[]; result: Awaited<ReturnType<typeof handleSubmissionLib>> }> {
+  const bodies: any[] = [];
+  const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (!url.endsWith("/chat/completions")) return new Response("[]", { status: 404 });
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    bodies.push(body);
+    const hasToolResult = body.messages.some((message: any) => message.role === "tool");
+    if (mode === "agent" && !hasToolResult) {
+      return sseChatResponse([
+        { choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "read", arguments: '{"path":"main.ts"}' } }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+      ]);
+    }
+    return sseChatResponse([
+      { choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ]);
+  }) as unknown as typeof fetch;
+
+  const cfg: MegaPromptConfig = {
+    name: "request-body",
+    main_prompt: "test",
+    sections: [],
+    _config_dir: root,
+    agent: { tools: { read: { enabled: true } } },
+    submission: { mode, provider: "openrouter", models: ["test/model"], interactive: false, ...submission },
+  };
+  const result = await handleSubmissionLib(
+    "prompt",
+    { noZdr: false, ...args },
+    cfg,
+    "2026-01-01T00-00-00",
+    outputDir,
+    { openrouter: { ...PROVIDER, ...provider } },
+    fetchFn
+  );
+  return { bodies, result };
+}
+
+describe.each(["completion", "agent"] as Mode[])("%s mode request body", mode => {
+  const expectedRequests = mode === "agent" ? 2 : 1;
+
+  test("carries submission.max_output_tokens on every request", async () => {
+    const { bodies, result } = await captureBodies(mode, { max_output_tokens: 32000 });
+    expect(result.success).toBe(true);
+    expect(bodies).toHaveLength(expectedRequests);
+    for (const body of bodies) expect(body.max_tokens).toBe(32000);
+  });
+
+  test("falls back to the provider's default_max_tokens", async () => {
+    const { bodies } = await captureBodies(mode, {}, { default_max_tokens: 4096 });
+    expect(bodies).toHaveLength(expectedRequests);
+    for (const body of bodies) expect(body.max_tokens).toBe(4096);
+  });
+
+  test("sends no output-token limit when none is configured", async () => {
+    const { bodies } = await captureBodies(mode);
+    expect(bodies).toHaveLength(expectedRequests);
+    for (const body of bodies) {
+      expect(body).not.toHaveProperty("max_tokens");
+      expect(body).not.toHaveProperty("max_completion_tokens");
+    }
+  });
+});

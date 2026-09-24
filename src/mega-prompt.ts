@@ -41,6 +41,10 @@ export interface SubmissionConfig {
    * answer text. Off by default: reasoning traces are verbose and, for some providers,
    * not meant for display. */
   show_reasoning?: boolean;
+  /** Output-token limit sent on every request, in both modes (the OpenAI-compatible
+   * `max_tokens` field). Falls back to the provider's `default_max_tokens`; when neither
+   * is set, no limit is sent and the provider default applies. */
+  max_output_tokens?: number;
   enforce_zdr?: boolean;
   interactive?: boolean;
   api_key_env?: string;

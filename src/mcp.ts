@@ -43,6 +43,7 @@ export interface MegaArgs {
   known?: string;
   noKnown?: boolean;
   mode?: "completion" | "agent";
+  maxOutputTokens?: number;
 }
 
 export interface MegaReturnArgs extends MegaArgs {
@@ -125,6 +126,7 @@ export async function runMegaInternal(
     // Resolve the <known> block against the caller's overrides
     applyKnownOverrides(cfg, args);
     if (args.mode) cfg.submission = { ...(cfg.submission ?? {}), mode: args.mode };
+    if (args.maxOutputTokens) cfg.submission = { ...(cfg.submission ?? {}), max_output_tokens: args.maxOutputTokens };
 
     // Load .env
     loadEnvFile([cfg._config_dir, process.cwd()], fs);
@@ -252,6 +254,11 @@ export const megaTool: MCPTool = {
         type: "boolean",
         description: "Disable Zero Data Retention enforcement",
       },
+      maxOutputTokens: {
+        type: "integer",
+        minimum: 1,
+        description: "Output-token limit per request (overrides submission.max_output_tokens)",
+      },
       dryRun: {
         type: "boolean",
         description: "Assemble and save bundle only, do not submit to LLM",
@@ -316,6 +323,11 @@ export const megaReturnTool: MCPTool = {
       noZdr: {
         type: "boolean",
         description: "Disable Zero Data Retention enforcement",
+      },
+      maxOutputTokens: {
+        type: "integer",
+        minimum: 1,
+        description: "Output-token limit per request (overrides submission.max_output_tokens)",
       },
       dryRun: {
         type: "boolean",

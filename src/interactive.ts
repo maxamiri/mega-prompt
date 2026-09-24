@@ -276,6 +276,12 @@ export function resolveSubmissionConfigLib(
   return result as [ProviderConfig, SubmissionConfig];
 }
 
+/** The output-token limit for a submission: `submission.max_output_tokens` (which the
+ * CLI/MCP override writes into), then the provider's `default_max_tokens`, then none. */
+export function resolveMaxOutputTokens(subCfg: SubmissionConfig, provCfg?: ProviderConfig): number | undefined {
+  return subCfg.max_output_tokens ?? provCfg?.default_max_tokens ?? undefined;
+}
+
 /** ZDR-enforcement decision, shared between completion mode's per-model fan-out
  * (checkAndSubmitLib) and agent mode (handleAgentSubmissionLib) so both modes apply
  * the same ZDR policy instead of agent mode silently ignoring it. */
@@ -343,6 +349,7 @@ async function runAndSaveGeneration(
       modelRequest: { enforceZdr: job.enforceZdr, reasoning: job.reasoning, routingProvider: job.routingProvider },
       idleTimeoutSeconds: subCfg.request_timeout,
       showReasoning: subCfg.show_reasoning,
+      maxOutputTokens: resolveMaxOutputTokens(subCfg, provCfg),
       onToken: onToken ? (text, kind) => onToken(job.modelId, text, kind) : undefined,
     });
   } catch (e: any) {
@@ -632,6 +639,7 @@ async function handleAgentSubmissionLib(
         modelRequest: { enforceZdr, reasoning, routingProvider },
         idleTimeoutSeconds: subCfg.request_timeout,
         showReasoning: subCfg.show_reasoning,
+        maxOutputTokens: resolveMaxOutputTokens(subCfg, providerConfig),
         onToken: onToken ? (text, kind) => onToken(model, text, kind) : undefined,
         onToolEvent: onToolEvent ? (event) => onToolEvent(model, event) : undefined,
       });

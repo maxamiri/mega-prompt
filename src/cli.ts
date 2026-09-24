@@ -38,6 +38,7 @@ interface Args {
   known?: string;
   noKnown: boolean;
   mode?: "completion" | "agent";
+  maxOutputTokens?: number;
 }
 
 export function parseArgs(): Args {
@@ -62,6 +63,7 @@ export function parseArgs(): Args {
       case "--provider-file": args.providerFile = a[++i]; break;
       case "--reasoning": args.reasoning = a[++i] as any; break;
       case "--mode": args.mode = a[++i] as any; break;
+      case "--max-output-tokens": args.maxOutputTokens = parsePositiveInt("--max-output-tokens", a[++i]); break;
       case "--no-zdr": args.noZdr = true; break;
       case "--show-models": args.showModels = true; break;
       case "--list-sections": args.listSections = true; break;
@@ -79,6 +81,15 @@ export function parseArgs(): Args {
   return args;
 }
 
+function parsePositiveInt(flag: string, raw: string | undefined): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    console.log(`Error: ${flag} expects a positive integer, got '${raw ?? ""}'.`);
+    process.exit(1);
+  }
+  return value;
+}
+
 function printHelp() {
   console.log(`mega-prompt — config-driven prompt assembly + submission tool
 
@@ -94,6 +105,7 @@ Options:
   --models               Comma-separated model IDs
   --reasoning            Reasoning level: none | low | medium | high
   --mode                 Execution mode: completion | agent
+  --max-output-tokens    Output-token limit per request (overrides submission.max_output_tokens)
   --no-zdr               Disable ZDR enforcement
   --show-models          Fetch and display models from provider
   --list-sections        List config sections
@@ -129,6 +141,7 @@ export function bundleMinimalConfig(args: Args): MegaPromptConfig {
   if (args.models) submission.models = args.models.split(",").map(t => t.trim()).filter(Boolean);
   if (args.reasoning) submission.reasoning = args.reasoning;
   if (args.mode) submission.mode = args.mode;
+  if (args.maxOutputTokens) submission.max_output_tokens = args.maxOutputTokens;
   return { name: "", main_prompt: "", sections: [], output_dir: "output", submission };
 }
 
@@ -172,6 +185,7 @@ export async function main() {
 
   const cfg: MegaPromptConfig = args.config ? loadConfig(args.config) : bundleMinimalConfig(args);
   if (args.mode) cfg.submission = { ...(cfg.submission ?? {}), mode: args.mode };
+  if (args.maxOutputTokens) cfg.submission = { ...(cfg.submission ?? {}), max_output_tokens: args.maxOutputTokens };
 
   // Load local .env (config dir first, then CWD) before any env lookups.
   loadEnvFile([cfg._config_dir, process.cwd()]);
