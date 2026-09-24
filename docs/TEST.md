@@ -44,6 +44,7 @@ test/
 │   │   ├── openai-compatible.test.ts
 │   │   └── openrouter.test.ts
 │   ├── submit/
+│   │   ├── request-body.test.ts
 │   │   └── submission.test.ts
 │   ├── interactive/
 │   │   └── selection.test.ts
@@ -75,6 +76,13 @@ Submission and interactive tests cover provider loading, model display,
 pricing, model matching, reasoning selection, and submission through the shared
 Mastra runner in both completion and agent mode. Prompt, fetch, and agent-runner
 dependencies are replaced with test doubles.
+
+`test/unit/submit/request-body.test.ts` asserts on the JSON body of every
+chat-completions request in both modes; agent mode is driven through one tool
+call so each run issues two requests. It covers the output-token limit
+(`max_tokens`), the reasoning field and its defaults and errors, and the
+OpenRouter `provider` routing object, which must be identical across modes.
+Add a case there whenever a setting is meant to reach the request.
 
 MCP tests cover tool definitions, server initialisation, dry-run assembly,
 submission, returned response content, file-system integration, and environment
@@ -120,6 +128,35 @@ Two live checks cover agent mode specifically:
 # Minimal check that the model actually calls the read tool.
 bun run src/cli.ts --config test/agent-live.json --no-zdr
 ```
+
+## Container check
+
+This needs Docker; it is not part of the offline suite. It checks that the
+image runs both modes with nothing mounted except a repository and its config,
+against an endpoint on the host.
+
+1. Build the image: `docker build -t mega-prompt .`
+2. Start an OpenAI-compatible server on the host, listening on all interfaces
+   (for example on port 18080 under `/api/v1`). A real gateway works; so does a
+   small `Bun.serve` mock that returns streamed chat completions and logs each
+   request body.
+3. In a scratch repository, write a config with an inline endpoint,
+   `"endpoint": "http://host.docker.internal:18080/api/v1"`, an
+   `api_key_env`, `"interactive": false`, and `bash` enabled with
+   `"require_approval": false`.
+4. Run each mode:
+
+   ```bash
+   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" \
+     -e HOST_GATEWAY_KEY=test --add-host=host.docker.internal:host-gateway \
+     mega-prompt --config /repo/mega-config.json --mode completion
+   # then the same with --mode agent
+   ```
+
+Expect both runs to exit 0 and write their files to `output/` in the scratch
+repository, owned by you. Every request, lookups included, should reach the
+host server, none `openrouter.ai`. In agent mode, a `bash` call to
+`node --version && git --version` should succeed.
 
 `real-tests/feature-addons/` is a larger end-to-end fixture: a tiny Bun server
 the agent must modify with the `read` and `edit` tools, with optional mitmproxy

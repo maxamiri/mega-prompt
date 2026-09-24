@@ -84,6 +84,16 @@ Environment variables already present in the shell take precedence over values
 loaded from `.env`. The tool looks for `.env` beside the config file and then
 in the current working directory.
 
+To run it in Docker instead of installing Bun, build the image once and mount
+the repository that holds the config (details in
+[Running in a container](#running-in-a-container)):
+
+```bash
+docker build -t mega-prompt /path/to/mega-prompt
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/repo" \
+  -e OPENROUTER_API_KEY mega-prompt --config /repo/my-prompt.json --dry-run
+```
+
 ## Architecture
 
 Mega-Prompt has two layers. The assembly layer reads a configuration, resolves
@@ -106,7 +116,9 @@ The main implementation is organized as follows:
   guarded registry of pi-compatible `read`, `bash`, `edit`, and `write` tools.
 - `src/model-resolution.ts` resolves a `providers.json` entry into a real AI
   SDK model Mastra can run — Anthropic-native or OpenAI-compatible, with an
-  injectable `fetch` and the idle-timeout wrapper used for streaming.
+  injectable `fetch` and the idle-timeout wrapper used for streaming. It is
+  also the single place the reasoning level is decided (`resolveReasoning`)
+  and written into the request, for both modes.
 - `src/providers/` contains the provider-adapter interface used for model
   listing, ZDR-eligible-model lookup, and OpenRouter upstream routing (not
   generation, which goes through `model-resolution.ts`) across OpenRouter,
@@ -115,6 +127,8 @@ The main implementation is organized as follows:
   the OpenAI-compatible implementation.
 - `src/mcp.ts` exposes `mega` and `mega_return` through an MCP stdio server,
   while `helpers/` contains optional conversion and command helpers.
+- `Dockerfile` packages the CLI (and the MCP server) for running in a
+  container; see [Running in a container](#running-in-a-container).
 
 The public library surface is emitted by `tsc` into `dist/` with JavaScript and
 declaration files. The package exposes `mega-prompt` and `mega-prompt-mcp`
@@ -358,7 +372,7 @@ Used when `submission.mode` is `agent`:
 
 | Key | Description |
 |---|---|
-| `instructions` | Extra guidance, appended to (not replacing) mega-prompt's own tool guidance. |
+| `instructions` | System prompt for agent mode, replacing the default opening ("Complete the user's task using the available file and command tools…"). Mega-Prompt's file-path guidance is still appended after it whenever a file tool is enabled. |
 | `max_steps` | Maximum agent steps before the run stops (default 100). |
 | `tools` | Per-tool settings for `read`, `bash`, `edit`, and `write`. |
 
@@ -616,7 +630,8 @@ where `path` is relative to the config directory — the same root the file
 tools resolve against. The agent's instructions always tell the model to use
 that path directly with `read`/`write`/`edit` rather than guessing a path or
 searching the filesystem, even when `agent.instructions` is overridden in
-config (the override is appended to, not a replacement for, that guidance).
+config: the override replaces only the default opening sentence, and that
+guidance is always appended after it.
 
 If `models` is omitted in an interactive terminal, the tool can fetch and let
 you choose from the provider's model list. In completion mode, multiple models
@@ -684,8 +699,10 @@ fields when applicable) for everything else.
 The provider configuration controls endpoint URLs, authentication, model-list
 support, reasoning support, context limits, and (where available) OpenRouter
 zero-data-retention and upstream-provider routing. Provider-specific fields
-include `auth_header`, `anthropic_version`, `default_max_tokens`, and
-`settings`. OpenRouter settings include `zdr` and `routing`; OpenAI-compatible
+include `auth_header`, `anthropic_version`, `default_max_tokens` (the
+output-token limit used when `submission.max_output_tokens` is unset),
+`default_reasoning` (the level used when none is requested and the provider
+supports reasoning), and `settings`. OpenRouter settings include `zdr` and `routing`; OpenAI-compatible
 providers can use `settings.reasoning_parameter: "reasoning_effort"` when the
 endpoint expects that wire format.
 
@@ -695,8 +712,8 @@ The entries shipped in `providers.json`:
 |---|---|---|---|
 | **OpenRouter** | `https://openrouter.ai/api/v1/chat/completions` | `OPENROUTER_API_KEY` | reasoning, ZDR, upstream routing, context-length checks, model sorting (intelligence / price) |
 | **OpenAI** | `https://api.openai.com/v1/chat/completions` | `OPENAI_API_KEY` | reasoning, model listing |
-| **Anthropic** | `https://api.anthropic.com/v1/messages` | `ANTHROPIC_API_KEY` | `x-api-key` auth, Messages API, `max_tokens` required, model listing |
-| **Google** | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `GOOGLE_API_KEY` | OpenAI-compatible mode, no model listing |
+| **Anthropic** | `https://api.anthropic.com/v1/messages` | `ANTHROPIC_API_KEY` | `x-api-key` auth, Messages API, `max_tokens` from `default_max_tokens` (8192) unless `max_output_tokens` is set, model listing; no reasoning yet |
+| **Google** | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `GOOGLE_API_KEY` | OpenAI-compatible mode, no model listing; no reasoning yet |
 | **Ollama** | `http://localhost:11434/v1/chat/completions` | none (local) | local models, model listing |
 | **custom_openai_compatible** | user-supplied | `LLM_API_KEY` | template for any OpenAI-compatible endpoint |
 
@@ -751,43 +768,114 @@ bun run src/cli.ts --bundle output/my-bundle.txt \
 
 ## Running in a container
 
-The [`Dockerfile`](Dockerfile) packages the CLI with Bun, Node.js, npm, and
-git, with the CLI as the entrypoint. It is packaging, not a sandbox: agent-mode
-tools are exactly as unrestricted as on the host once enabled, and act on
-whatever is mounted.
+The [`Dockerfile`](Dockerfile) packages the CLI with Bun, Node.js 22, npm, and
+git; the CLI is the entrypoint and the working directory is `/repo`. The
+image is packaging, not a sandbox: agent-mode tools are exactly as
+unrestricted as on the host once enabled, and act on whatever is mounted.
 
 Mega-Prompt reads nothing from the invoking user's home directory or from
 global config files. Everything comes from the config file, the CLI flags,
-the environment, and an optional `.env` next to the config. So mounting only
-the target repository (with the config inside it) is enough:
+the environment, and an optional `.env` next to the config. Mounting the
+target repository, with the config inside it, is all a run needs.
+
+### Build
 
 ```bash
+cd /path/to/mega-prompt
 docker build -t mega-prompt .
-docker run --rm -it --user "$(id -u):$(id -g)" \
-  -v "$PWD:/repo" -e OPENROUTER_API_KEY \
-  --add-host=host.docker.internal:host-gateway \
+```
+
+Rebuild after pulling changes. `providers.json` is baked into the image; to
+use a different one, put it in the repository and pass
+`--provider-file /repo/providers.json`.
+
+### Run
+
+Run from the repository you want to bundle, mounted at `/repo`:
+
+```bash
+docker run --rm -it \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD:/repo" \
+  -e OPENROUTER_API_KEY \
   mega-prompt --config /repo/mega-config.json
 ```
 
-The container's working directory is `/repo`, so a relative `output_dir`
-lands in the mounted repository. `--user` keeps the written files owned by
-you. Agent-mode `bash` runs in the container's shell, with `node`, `npm`, and
-`git` on `PATH`; git accepts the mounted repository even though its owner
-differs from the container user.
+- **Config paths:** pass the container path (`/repo/...`). Section paths stay
+  relative to the config file, so keep the config inside the mounted
+  repository; a config mounted elsewhere would resolve its sections against
+  that other directory.
+- **Any CLI flag works** after the image name: `--dry-run`, `--list-sections`,
+  `--mode agent`, `--models`, `--reasoning`, `--max-output-tokens`, and so on.
+- **API keys:** pass them with `-e NAME` (the value comes from your shell), or
+  keep a `.env` next to the config in the repository. Nothing else is read.
+- **Output:** `/repo` is the working directory, so a relative `output_dir`
+  (default `output/`) lands in the mounted repository. `--user` makes the
+  files yours rather than root's.
+- **Interactive prompts:** `-it` is needed for model selection and for
+  approving agent tool calls. Without a terminal, runs are non-interactive: set
+  `models` in the config, and approval-required tools return a pending result
+  instead of running.
+- **Agent mode:** `bash` runs in the container's shell with `node`, `npm`, and
+  `git` on `PATH`. Git accepts the mounted repository even though its owner
+  differs from the container user. Tools your project needs beyond those
+  (Python, a compiler) must be added to the image.
 
-To reach an endpoint on the host, set it inline in the `submission` block. The
-model-list, ZDR, and upstream-routing lookups then use the same base URL, so
-nothing is sent to `openrouter.ai`:
+A shell alias saves retyping:
+
+```bash
+alias mega-docker='docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/repo" -e OPENROUTER_API_KEY mega-prompt'
+mega-docker --config /repo/mega-config.json --dry-run
+```
+
+### Endpoint on the host
+
+To reach an OpenRouter-compatible gateway running on the host, set it inline
+in the `submission` block instead of naming a provider. The model-list, ZDR,
+and upstream-routing lookups then use the same base URL, so nothing is sent to
+`openrouter.ai`:
 
 ```json
 "submission": {
   "endpoint": "http://host.docker.internal:18080/api/v1",
   "api_key_env": "HOST_GATEWAY_KEY",
-  "models": ["openai/gpt-5"]
+  "models": ["openai/gpt-5"],
+  "interactive": false
 }
 ```
 
-Pass the key variable into the container with `-e HOST_GATEWAY_KEY`.
+```bash
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/repo" \
+  -e HOST_GATEWAY_KEY --add-host=host.docker.internal:host-gateway \
+  mega-prompt --config /repo/mega-config.json --mode agent
+```
+
+Docker Desktop resolves `host.docker.internal` on its own; on Linux,
+`--add-host=host.docker.internal:host-gateway` provides it. The gateway must
+listen on an address the container can reach, not only on `127.0.0.1`.
+
+### MCP server in a container
+
+Override the entrypoint to run the MCP server over stdio (`-i` keeps stdin
+open). Tool arguments then use container paths, such as
+`"config": "/repo/mega-config.json"`:
+
+```json
+{
+  "mcpServers": {
+    "mega-prompt": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm", "--user", "1000:1000",
+        "-v", "/path/to/repo:/repo", "-e", "OPENROUTER_API_KEY",
+        "--entrypoint", "bun", "mega-prompt", "run", "/opt/mega-prompt/src/mcp.ts"
+      ]
+    }
+  }
+}
+```
+
+Replace `1000:1000` with the output of `id -u` and `id -g`.
 
 ## Output
 
@@ -803,7 +891,10 @@ input paths, which are resolved from the config file's directory:
   failing model does not stop the run; the submission fails only if every model fails.
 
 The timestamp format is ISO-like UTC time with colons and periods replaced by
-hyphens, for example `2026-08-21T22-45-44`.
+hyphens, for example `2026-08-21T22-45-44`. CLI runs that start in the same
+second with the same model and reasoning level write to the same file names,
+so the later run overwrites the earlier one; the MCP server adds milliseconds
+and a random suffix.
 
 A failed generation is not retried: the error surfaces immediately and is
 written to `{base_name}_debug.txt`, including the HTTP status and raw response
@@ -829,8 +920,8 @@ matching, context-window checks, token/cost reporting, ZDR checks, and
 OpenRouter upstream routing.
 
 Both completion and agent mode delegate model communication to Mastra, which
-also drives agent mode's tool loop; mega-prompt keeps local tool permissions
-and repository path checks itself. Completion mode is a Mastra agent run with
+also drives agent mode's tool loop; mega-prompt keeps local tool enablement
+and approval itself (there is no path containment or command allowlist). Completion mode is a Mastra agent run with
 no tools registered; agent mode is the same runner with the configured local
 tools enabled. Both stream their response and apply an idle (not total-call)
 timeout — see "Sending a bundle to an LLM" above. Provider-specific request
@@ -862,6 +953,11 @@ post-processing of model responses.
 - Each run sends a single user message. There is no multi-turn conversation
   state across runs, though agent mode does loop over tool calls within one run.
 - A failed generation is not retried automatically.
+- Reasoning effort is sent only to OpenAI-compatible providers with
+  `supports.reasoning` (OpenRouter and OpenAI as shipped). Anthropic, Google,
+  and Ollama reasoning are recorded in [`FUTURE-PLAN.md`](FUTURE-PLAN.md).
+- The container image is packaging, not a sandbox; agent tools inside it can
+  change anything mounted into it.
 
 ## Further documentation
 
@@ -871,3 +967,5 @@ post-processing of model responses.
   helpers, including `bib_summaries.ts` for literature-aware review bundles.
 - [`AGENTS.md`](AGENTS.md) — working agreements for agents changing this repo.
 - [`CHANGELOG.md`](CHANGELOG.md) — release history.
+- [`FUTURE-PLAN.md`](FUTURE-PLAN.md) — known limits deliberately left for later
+  (provider reasoning support beyond OpenAI-compatible gateways).
