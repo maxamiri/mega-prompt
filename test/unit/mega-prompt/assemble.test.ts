@@ -19,6 +19,32 @@ describe("mega-prompt - Config Loading", () => {
     });
   });
 
+  test.each(["roots", "allowed_commands"])("loadConfig rejects the unsupported tool key %s", key => {
+    withMockFS({
+      "/config.json": JSON.stringify({
+        name: "Test",
+        main_prompt: "Hello",
+        sections: [],
+        agent: { tools: { bash: { enabled: true, [key]: ["x"] } } },
+      }),
+    }, (fs) => {
+      expect(() => loadConfig("/config.json", fs)).toThrow(`agent.tools.bash.${key} is not supported`);
+    });
+  });
+
+  test("loadConfig accepts the supported tool keys", () => {
+    withMockFS({
+      "/config.json": JSON.stringify({
+        name: "Test",
+        main_prompt: "Hello",
+        sections: [],
+        agent: { tools: { bash: { enabled: true, max_file_chars: 10, timeout: 5, env: {}, require_approval: false } } },
+      }),
+    }, (fs) => {
+      expect(loadConfig("/config.json", fs).agent?.tools?.bash?.enabled).toBe(true);
+    });
+  });
+
   test("loadConfig throws on missing file", () => {
     withMockFS({}, (fs) => {
       expect(() => loadConfig("/missing.json", fs)).toThrow();

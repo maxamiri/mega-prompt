@@ -363,7 +363,9 @@ Used when `submission.mode` is `agent`:
 | `tools` | Per-tool settings for `read`, `bash`, `edit`, and `write`. |
 
 Each tool entry accepts `enabled`, `require_approval`, and the `max_file_chars`,
-`timeout`, and `env` limits that apply to it. `read` is enabled by default; the
+`timeout`, and `env` limits that apply to it. Any other key, such as `roots`
+or `allowed_commands`, is rejected when the config loads: enabled tools are not
+restricted by path or command, and Mega-Prompt does not pretend otherwise. `read` is enabled by default; the
 others are off until enabled and require approval unless `require_approval` is
 set to `false`. See [Sending a bundle to an LLM](#sending-a-bundle-to-an-llm)
 for the security implications.

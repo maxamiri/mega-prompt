@@ -169,10 +169,28 @@ export const defaultFsOps: FileSystemOps = {
   delimiter: process.platform === "win32" ? ";" : ":",
 };
 
+const AGENT_TOOL_KEYS = new Set(["enabled", "max_file_chars", "timeout", "env", "require_approval"]);
+
+/** Rejects agent tool-entry keys Mega-Prompt does not read. Keys such as `roots` or
+ * `allowed_commands` would make a configuration look restricted when enabled tools are
+ * in fact unrestricted, so they fail loudly instead of being ignored. */
+export function validateAgentToolKeys(cfg: MegaPromptConfig): void {
+  for (const [tool, entry] of Object.entries(cfg.agent?.tools ?? {})) {
+    for (const key of Object.keys(entry ?? {})) {
+      if (AGENT_TOOL_KEYS.has(key)) continue;
+      throw new Error(
+        `agent.tools.${tool}.${key} is not supported. Enabled tools are not restricted by path or command ` +
+        `(there is no containment or allowlisting); remove the key. Supported keys: ${[...AGENT_TOOL_KEYS].join(", ")}.`
+      );
+    }
+  }
+}
+
 export function loadConfig(path: string, fs: FileSystemOps = defaultFsOps): MegaPromptConfig {
   const absPath = fs.resolve(path);
   const raw = fs.readFile(absPath);
   const cfg = JSON.parse(raw) as MegaPromptConfig;
+  validateAgentToolKeys(cfg);
   cfg._config_dir = fs.dirname(absPath);
   return cfg;
 }
