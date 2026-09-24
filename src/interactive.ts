@@ -20,7 +20,7 @@ import {
   type AgentRunResult,
   type AgentToolEvent,
 } from "./agent.js";
-import { canSendReasoning, resolveReasoning } from "./model-resolution.js";
+import { canSendReasoning, endpointBase, resolveReasoning } from "./model-resolution.js";
 
 export type ModelSelection = [string, string | null];
 
@@ -243,12 +243,17 @@ export function resolveSubmissionConfig(
   // Legacy inline format (backward compat): submission block carries
   // api_key_env/endpoint directly instead of referencing a named provider.
   if (sub.api_key_env || sub.endpoint) {
+    // The OpenRouter lookup URLs (models, ZDR list, upstream endpoints) derive from the
+    // configured endpoint, so an OpenRouter-compatible gateway elsewhere (for example one on
+    // a container's host) is used for everything, not just for generation.
+    const endpoint = sub.endpoint ?? "https://openrouter.ai/api/v1/chat/completions";
+    const base = endpointBase(endpoint).replace(/\/+$/, "");
     const provCfg: ProviderConfig = {
       _name: "inline",
       adapter: "openrouter",
-      endpoint: sub.endpoint ?? "https://openrouter.ai/api/v1/chat/completions",
+      endpoint,
       api_key_env: sub.api_key_env ?? "OPENROUTER_API_KEY",
-      models_endpoint: sub.models_endpoint ?? "https://openrouter.ai/api/v1/models",
+      models_endpoint: sub.models_endpoint ?? `${base}/models`,
       headers: { "Content-Type": "application/json" },
       supports: {
         reasoning: true,
@@ -258,8 +263,8 @@ export function resolveSubmissionConfig(
         model_sorting: ["intelligence", "price"],
         models_listing: true,
       },
-      zdr_endpoint: "https://openrouter.ai/api/v1/endpoints/zdr",
-      provider_endpoint_template: "https://openrouter.ai/api/v1/models/{model_id}/endpoints",
+      zdr_endpoint: `${base}/endpoints/zdr`,
+      provider_endpoint_template: `${base}/models/{model_id}/endpoints`,
     };
     return [provCfg, { ...sub }];
   }

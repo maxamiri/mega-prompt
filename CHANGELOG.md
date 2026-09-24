@@ -2,6 +2,51 @@
 
 All notable changes to Mega-Prompt are documented here.
 
+## [Unreleased]
+
+### Added
+
+- `submission.max_output_tokens` (CLI `--max-output-tokens`, MCP
+  `maxOutputTokens`), falling back to the provider's `default_max_tokens`,
+  sent as `max_tokens` on every request in both modes.
+- `submission.provider_routing`: OpenRouter routing fields (`order`,
+  `allow_fallbacks`, `require_parameters`, `zdr`) passed through unchanged in
+  both modes; a configured `order` skips the cheapest-upstream lookup.
+- `completion.instructions`, and a default completion-mode system prompt that
+  does not mention tools.
+- `submission.show_reasoning`: stream reasoning deltas as `[model:reasoning]`
+  lines.
+- A `Dockerfile` for running the CLI in a container, documented in the README.
+- `FUTURE-PLAN.md`, recording provider reasoning support that is deliberately
+  not implemented yet.
+
+### Changed
+
+- Reasoning effort is decided in one place and sent identically in both
+  modes. With nothing requested it defaults to `medium` (was `high`) when the
+  provider can send a level, and to none otherwise. An explicit level the
+  provider cannot send is now an error instead of being silently dropped.
+- The bundle preamble emits only the guidance for the resolved mode: no tool
+  sentences in completion mode, and the enabled tools by name in agent mode.
+- Agent mode: a failing model writes a `_debug.txt` file and the remaining
+  models still run; the submission fails only if every model fails.
+- Inline (`submission.endpoint`) providers derive their model-list, ZDR, and
+  upstream-routing lookup URLs from the configured endpoint instead of always
+  using `openrouter.ai`.
+- Agent tool entries with keys other than `enabled`, `require_approval`,
+  `max_file_chars`, `timeout`, and `env` (for example `roots` or
+  `allowed_commands`) are rejected when the config loads.
+
+### Fixed
+
+- Agent mode with reasoning `none` sent `{"reasoning": {"effort": "none"}}`
+  and `require_parameters: true`; it now sends neither, like completion mode.
+
+### Removed
+
+- Mastra `modelSettings.reasoning`, which had no effect with the installed AI
+  SDK providers.
+
 ## [2.0.0] - Mastra-backed submission for both modes, streaming
 
 Both `completion` and `agent` submission modes now run through Mastra, and

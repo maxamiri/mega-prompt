@@ -256,6 +256,18 @@ describe("interactive - resolveSubmissionConfig", () => {
     expect(provCfg.api_key_env).toBe("MY_KEY");
   });
 
+  test("inline provider lookup URLs follow the configured endpoint", () => {
+    const hosted = resolveSubmissionConfig({ submission: { endpoint: "http://host.docker.internal:18080/api/v1" } } as any, {}, {})[0]!;
+    expect(hosted.models_endpoint).toBe("http://host.docker.internal:18080/api/v1/models");
+    expect(hosted.zdr_endpoint).toBe("http://host.docker.internal:18080/api/v1/endpoints/zdr");
+    expect(hosted.provider_endpoint_template).toBe("http://host.docker.internal:18080/api/v1/models/{model_id}/endpoints");
+
+    const defaults = resolveSubmissionConfig({ submission: { api_key_env: "MY_KEY" } } as any, {}, {})[0]!;
+    expect(defaults.endpoint).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(defaults.models_endpoint).toBe("https://openrouter.ai/api/v1/models");
+    expect(defaults.zdr_endpoint).toBe("https://openrouter.ai/api/v1/endpoints/zdr");
+  });
+
   test("returns null for missing provider config", () => {
     const cfg: MegaPromptConfig = { name: "Test", main_prompt: "Test", sections: [], submission: { models: ["m1"] } };
     const providers = {};

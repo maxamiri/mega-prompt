@@ -1,0 +1,11 @@
+.git
+.env
+node_modules
+dist
+output
+test
+real-tests
+helpers
+docs
+skill
+*.md

@@ -31,7 +31,7 @@ export interface ModelResolutionOptions {
   idleTimeoutSeconds?: number;
 }
 
-function endpointBase(endpoint: string): string {
+export function endpointBase(endpoint: string): string {
   return endpoint.replace(/\/(?:chat\/completions|responses|messages)\/?$/, "");
 }
 

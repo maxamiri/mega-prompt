@@ -749,6 +749,46 @@ bun run src/cli.ts --bundle output/my-bundle.txt \
   --provider openrouter --models some-model-id
 ```
 
+## Running in a container
+
+The [`Dockerfile`](Dockerfile) packages the CLI with Bun, Node.js, npm, and
+git, with the CLI as the entrypoint. It is packaging, not a sandbox: agent-mode
+tools are exactly as unrestricted as on the host once enabled, and act on
+whatever is mounted.
+
+Mega-Prompt reads nothing from the invoking user's home directory or from
+global config files. Everything comes from the config file, the CLI flags,
+the environment, and an optional `.env` next to the config. So mounting only
+the target repository (with the config inside it) is enough:
+
+```bash
+docker build -t mega-prompt .
+docker run --rm -it --user "$(id -u):$(id -g)" \
+  -v "$PWD:/repo" -e OPENROUTER_API_KEY \
+  --add-host=host.docker.internal:host-gateway \
+  mega-prompt --config /repo/mega-config.json
+```
+
+The container's working directory is `/repo`, so a relative `output_dir`
+lands in the mounted repository. `--user` keeps the written files owned by
+you. Agent-mode `bash` runs in the container's shell, with `node`, `npm`, and
+`git` on `PATH`; git accepts the mounted repository even though its owner
+differs from the container user.
+
+To reach an endpoint on the host, set it inline in the `submission` block. The
+model-list, ZDR, and upstream-routing lookups then use the same base URL, so
+nothing is sent to `openrouter.ai`:
+
+```json
+"submission": {
+  "endpoint": "http://host.docker.internal:18080/api/v1",
+  "api_key_env": "HOST_GATEWAY_KEY",
+  "models": ["openai/gpt-5"]
+}
+```
+
+Pass the key variable into the container with `-e HOST_GATEWAY_KEY`.
+
 ## Output
 
 Files are written to `output_dir`, defaulting to `output/`. Relative output
