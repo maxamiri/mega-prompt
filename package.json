@@ -1,6 +1,6 @@
 {
   "name": "mega-prompt",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Config-driven RAG-like context assembly and LLM submission tool",
   "type": "module",
   "bin": {

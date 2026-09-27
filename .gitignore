@@ -38,3 +38,6 @@ mega-reply*.txt
 .DS_Store
 
 .env
+
+# Local agent working instructions
+AGENTS.md

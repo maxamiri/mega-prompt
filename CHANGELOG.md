@@ -2,7 +2,19 @@
 
 All notable changes to Mega-Prompt are documented here.
 
-## [Unreleased]
+## [3.0.0] - Shared reasoning handling, output limits, and container support
+
+Mastra-backed submission from 2.0.0 is kept, but reasoning effort is now
+resolved and transmitted the same way in both modes, providers gain a
+configurable output-token limit and OpenRouter upstream routing, and the CLI
+ships a container image.
+
+Two changes are breaking under [Semantic Versioning 2.0.0](https://semver.org/):
+the default reasoning effort when nothing is requested moves from `high` to
+`medium`, and an explicit reasoning level a provider cannot send is now an
+error rather than being silently discarded. A config that relied on either
+behavior should set `submission.reasoning` explicitly or drop the requested
+level.
 
 ### Added
 
