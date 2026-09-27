@@ -1,0 +1,4 @@
+[test]
+# Keeps the suite hermetic: it must pass in a clean checkout, in CI, and in a
+# container, none of which have a .env. See test/setup.ts.
+preload = ["./test/setup.ts"]

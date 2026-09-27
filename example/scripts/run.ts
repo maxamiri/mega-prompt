@@ -13,7 +13,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
 const EXAMPLE_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(EXAMPLE_DIR, "..");
@@ -33,11 +34,12 @@ function fail(m: string): never {
   throw new ExampleError(m);
 }
 
-function sh(cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean } = {}) {
+function sh(cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean; env?: NodeJS.ProcessEnv } = {}) {
   const r = spawnSync(cmd, args, {
     cwd: opts.cwd ?? REPO_ROOT,
     stdio: opts.quiet ? "pipe" : "inherit",
     encoding: "utf8",
+    env: opts.env ?? process.env,
   });
   if (r.status !== 0) {
     if (opts.quiet) console.error(r.stdout ?? "", r.stderr ?? "");
@@ -52,6 +54,26 @@ async function readJson(p: string): Promise<Json> {
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const listDir = (d: string) => readdirSync(d).sort();
+
+/** Locate the docker CLI. Docker Desktop installs it outside the PATH of a
+ * non-interactive shell, so fall back to its default location. */
+function dockerBin(): string {
+  const found = spawnSync("which", ["docker"], { encoding: "utf8" }).stdout.trim();
+  if (found) return found;
+  const fallback = join(homedir(), ".docker", "bin", "docker");
+  if (existsSync(fallback)) return fallback;
+  return fail("docker was not found on PATH or at ~/.docker/bin/docker. The tests example needs Docker.");
+}
+
+/** Docker Desktop's credential helper lives beside its CLI, so a docker found by
+ * the fallback above also needs that directory on the child's PATH; without it
+ * the build fails with "error getting credentials". */
+function dockerEnv(): NodeJS.ProcessEnv {
+  const dir = dirname(dockerBin());
+  const path = process.env.PATH ?? "";
+  if (path.split(":").includes(dir)) return process.env;
+  return { ...process.env, PATH: `${dir}:${path}` };
+}
 
 /** Total bytes of tracked files, used only to report the intended snapshot size. */
 function trackedBytes(): number {
@@ -272,7 +294,7 @@ async function runTests(cfg: Json, skipBuild: boolean): Promise<void> {
   loadApiKey();
   if (cfg.docker?.build !== false && !skipBuild) {
     log("  building image");
-    sh("docker", ["build", "-t", image, REPO_ROOT], { quiet: true });
+    sh(dockerBin(), ["build", "-t", image, REPO_ROOT], { quiet: true, env: dockerEnv() });
   }
 
   const uid = process.getuid?.() ?? 1000;
@@ -293,13 +315,13 @@ async function runTests(cfg: Json, skipBuild: boolean): Promise<void> {
   // attributable to the agent rather than to the environment.
   try {
     log("  preflight: running the suite in the container");
-    const suite = spawnSync("docker", [
+    const suite = spawnSync(dockerBin(), [
       "run", "--rm",
       "--user", `${uid}:${gid}`,
       "-e", "HOME=/tmp",
       ...mounts,
       "--entrypoint", "bun", image, "test",
-    ], { cwd: REPO_ROOT, encoding: "utf8", stdio: "pipe" });
+    ], { cwd: REPO_ROOT, encoding: "utf8", stdio: "pipe", env: dockerEnv() });
     writeFile(join(runDir, "preflight-suite.txt"), (suite.stdout ?? "") + (suite.stderr ?? ""));
     if (suite.error) {
       fail(`could not run docker: ${suite.error.message}. The tests example needs a running Docker daemon.`);
@@ -311,7 +333,7 @@ async function runTests(cfg: Json, skipBuild: boolean): Promise<void> {
     const pass = (suite.stdout ?? "").match(/(\d+)\s+pass/);
     log(`    ok  suite passes${pass ? ` (${pass[1]} tests)` : ""}\n`);
 
-    sh("docker", [
+    sh(dockerBin(), [
       "run", "--rm",
       "--user", `${uid}:${gid}`,
       // passed by name so the key is never written into argv or the run directory
@@ -320,7 +342,7 @@ async function runTests(cfg: Json, skipBuild: boolean): Promise<void> {
       ...mounts,
       image,
       "--config", "/repo/.mega-example-agent.json",
-    ]);
+    ], { env: dockerEnv() });
 
     const containerOut = join(worktree, "example-output");
     if (existsSync(containerOut)) await cp(containerOut, join(runDir, "artifacts"), { recursive: true });
