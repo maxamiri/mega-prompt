@@ -1,0 +1,29 @@
+{
+  "_comment": [
+    "The LLM used by both examples. Every other setting either comes from the task",
+    "file in tasks/ or has a safe default, so switching model or provider is a",
+    "change to this file only.",
+    "stealth/space-bunny-alpha is used here because it has a 1M-token context",
+    "window, which is what the documentation example is designed to stress.",
+    "Set OPENROUTER_API_KEY in the environment or in ../.env before running."
+  ],
+  "provider": "openrouter",
+  "models": ["stealth/space-bunny-alpha"],
+  "reasoning": "medium",
+  "max_output_tokens": 32000,
+  "request_timeout": 1800,
+  "show_reasoning": false,
+  "provider_routing": {
+    "allow_fallbacks": false,
+    "require_parameters": true
+  },
+  "agent": {
+    "max_steps": 60,
+    "bash_timeout_seconds": 600
+  },
+  "docker": {
+    "_comment": "Agent mode runs in a container so a full-access run cannot reach the real checkout.",
+    "image": "mega-prompt:example",
+    "build": true
+  }
+}

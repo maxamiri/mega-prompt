@@ -1,0 +1,101 @@
+{
+  "name": "Documentation alignment audit (prompt mode)",
+  "main_prompt": "You are auditing a project's documentation for accuracy against its source code. Everything below is a complete snapshot of the repository at one commit: source, tests, configuration, and documentation.\n\nDecide, for each documented surface, whether the documentation still matches the code:\n- the CLI flags and their behavior documented in the CLI section, as implemented in `src/cli.ts`;\n- the configuration schema (top-level fields, the `submission` block, the `agent` block, the `completion` block, and every section type with its per-type fields), as implemented in `src/mega-prompt.ts`;\n- the provider table and the per-provider claims, as implemented in `providers.json` and `src/providers/`;\n- the architecture, prompt-assembly, and output-file descriptions;\n- the Quickstart commands, the container commands, and whether each one is coherent with the documented flags;\n- the test instructions in `docs/TEST.md` against the test files actually present in `test/`.\n\nGround rules:\n- Cite `file:line` for every statement about what the code does.\n- Report a mismatch only when you can point at both the documented claim and the code that contradicts it. If you cannot cite the code side, it belongs in the Unverifiable section instead.\n- Distinguish a real inaccuracy from a stylistic gap. A missing section is an improvement, not a misalignment.\n- Prefer a short list of well-evidenced findings over a long list of speculation.",
+  "output_instruction": "Return Markdown with exactly these four sections.\n\n## Aligned\nSurfaces you checked that do match the code. One line each, naming the documented claim and the code that backs it. This section is what makes the audit trustworthy: show what you verified, not only what you found.\n\n## Misaligned\nEvery place the documentation is wrong, stale, or contradicts the implementation. For each finding:\n- **Claim** - the documented statement, quoted, with its file and section.\n- **Code says** - what the implementation actually does, with `file:line`.\n- **Why** - the root cause of the divergence: removed feature, renamed key, changed default, never implemented, or wrong.\n- **Fix** - the exact replacement wording, key name, flag, or default value that should be used.\n\n## Unverifiable\nClaims you could not check from this snapshot, with what you would need in order to check them.\n\n## Suggested improvements\nDocumentation changes worth making that are not strictly inaccuracies: a real feature with no coverage, unclear wording, a section that should exist, a table that has drifted in shape.",
+  "inject_section_roles": true,
+  "max_file_chars": 400000,
+  "sections": [
+    {
+      "tag": "documentation",
+      "type": "files",
+      "path": ".",
+      "extensions": [".md"],
+      "exclude": ["AGENTS.md"],
+      "impact": "Top-level documentation: README, CHANGELOG, FUTURE-PLAN. AGENTS.md is excluded because it is a local working file that is not part of the project."
+    },
+    {
+      "tag": "reference_docs",
+      "type": "single",
+      "path": "docs/TEST.md",
+      "impact": "Documented test workflow, to be checked against the tests that exist"
+    },
+    {
+      "tag": "helper_docs",
+      "type": "single",
+      "path": "helpers/README.md",
+      "impact": "Documented contract for `command` section helpers"
+    },
+    {
+      "tag": "skill_docs",
+      "type": "single",
+      "path": "skill/SKILL.md",
+      "impact": "The packaged skill's documented behavior"
+    },
+    {
+      "tag": "test_readme",
+      "type": "single",
+      "path": "test/README.md",
+      "impact": "Test directory documentation"
+    },
+    {
+      "tag": "addons_readme",
+      "type": "single",
+      "path": "real-tests/feature-addons/README.md",
+      "impact": "The agent-mode live-test fixture's documentation"
+    },
+    {
+      "tag": "addons_fixture",
+      "type": "glob",
+      "path": "real-tests/feature-addons/**/*",
+      "impact": "The fixture's own source and configs, so its README can be checked against reality"
+    },
+    {
+      "tag": "source",
+      "type": "glob",
+      "path": "src/**/*.ts",
+      "impact": "The implementation: CLI, assembly, submission, agent, MCP, providers"
+    },
+    {
+      "tag": "tests",
+      "type": "glob",
+      "path": "test/**/*.ts",
+      "impact": "The test suite, so the documented test workflow can be checked against reality"
+    },
+    {
+      "tag": "package_metadata",
+      "type": "single",
+      "path": "package.json",
+      "impact": "Package name, version, bin entries, dependencies, and npm scripts"
+    },
+    {
+      "tag": "provider_definitions",
+      "type": "single",
+      "path": "providers.json",
+      "impact": "Provider registry backing the documented provider table"
+    },
+    {
+      "tag": "typescript_config",
+      "type": "single",
+      "path": "tsconfig.json",
+      "impact": "Build configuration"
+    },
+    {
+      "tag": "dockerfile",
+      "type": "single",
+      "path": "Dockerfile",
+      "impact": "Container build, to be checked against the documented container usage"
+    },
+    {
+      "tag": "env_example",
+      "type": "single",
+      "path": ".env.example",
+      "impact": "Documented environment variables, to be checked against the code that reads them"
+    },
+    {
+      "tag": "version",
+      "type": "single",
+      "path": "VERSION",
+      "impact": "The version file, which must agree with package.json"
+    }
+  ]
+}

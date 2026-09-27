@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc",
     "test": "bun test",
+    "typecheck:example": "tsc -p example",
     "start": "bun run src/cli.ts",
     "mega-prompt": "bun run src/cli.ts",
     "list": "bun run src/cli.ts --list-sections",

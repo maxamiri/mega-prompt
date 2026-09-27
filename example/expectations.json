@@ -1,0 +1,62 @@
+{
+  "_comment": [
+    "Preflight assertions. Before either example spends a token, the runner checks that",
+    "the assembled bundle actually contains what the task needs, so a broken glob or a",
+    "moved path fails loudly instead of producing a confident answer about nothing.",
+    "`files` are matched against the `path=\"...\"` attribute of each bundled file block.",
+    "`markers` are matched against the raw bundle text."
+  ],
+
+  "docs-alignment": {
+    "files": [
+      "README.md",
+      "CHANGELOG.md",
+      "FUTURE-PLAN.md",
+      "docs/TEST.md",
+      "helpers/README.md",
+      "skill/SKILL.md",
+      "test/README.md",
+      "real-tests/feature-addons/README.md",
+      "real-tests/feature-addons/index.ts",
+      "src/cli.ts",
+      "src/mega-prompt.ts",
+      "src/agent.ts",
+      "src/mcp.ts",
+      "src/submit.ts",
+      "src/interactive.ts",
+      "src/model-resolution.ts",
+      "src/providers/index.ts",
+      "src/providers/anthropic.ts",
+      "src/providers/http.ts",
+      "src/providers/openai-compatible.ts",
+      "src/providers/openrouter.ts",
+      "src/providers/types.ts",
+      "providers.json",
+      "package.json",
+      "tsconfig.json",
+      "Dockerfile",
+      ".env.example",
+      "VERSION"
+    ],
+    "must_not_contain": [
+      "AGENTS.md",
+      "bun.lock",
+      ".env"
+    ],
+    "markers": [
+      "## Architecture",
+      "## How a prompt is built",
+      "## CLI",
+      "## The `known` block",
+      "### The `agent` block",
+      "--max-output-tokens",
+      "provider_routing",
+      "inject_section_roles"
+    ]
+  },
+
+  "test-coverage": {
+    "_comment": "Agent mode ships an empty bundle on purpose, so the assertion is that the bundle really is empty - that is the behavior under test.",
+    "expect_empty": true
+  }
+}

@@ -41,3 +41,7 @@ mega-reply*.txt
 
 # Local agent working instructions
 AGENTS.md
+
+# Example run artifacts and the resolved example configs
+example/output/
+.mega-example-*.json
