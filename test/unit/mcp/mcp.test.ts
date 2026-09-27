@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { MegaPromptMCPServer, runMegaInternal, runMegaReturnInternal, megaTool, megaReturnTool, toTokenNotifier } from "../../../src/mcp.ts";
+import { MegaPromptMCPServer, runMegaInternal, runMegaReturnInternal, runMegaCLI, runMegaReturnCLI, megaTool, megaReturnTool, toTokenNotifier } from "../../../src/mcp.ts";
 import type { MegaPromptConfig, SectionConfig } from "../../../src/mega-prompt.ts";
 import { createMockFS, withMockFS, withMockFetch, withMockSpawnSync, withEnv, createMockResponse, sseFromChatCompletion } from "../../test-utils.ts";
 import { createMockSpawnSync } from "../../test-utils.ts";
@@ -356,6 +356,123 @@ describe("MCP - runMegaInternal (with submission)", () => {
     expect(result.error).toContain("HTTP 500");
     expect(result.outputFiles?.some((file) => file.endsWith("_debug.txt"))).toBe(true);
     expect(result.responseFiles).toEqual([]);
+  });
+});
+
+describe("MCP - server tool handlers", () => {
+  /** A config that only needs assembly, so the registered handlers (which take no
+   * injected dependencies) stay offline and deterministic. */
+  function writeDryRunConfig(name: string): string {
+    const configPath = join(testDir, `${name}.json`);
+    writeFileSync(configPath, JSON.stringify({
+      name: "Test",
+      main_prompt: "Handler prompt:",
+      sections: [{ tag: "ctx", type: "single", path: "context.txt" }],
+      output_dir: join(testDir, `${name}-output`),
+    }));
+    writeFileSync(join(testDir, "context.txt"), "Handler context");
+    return configPath;
+  }
+
+  test("handleMega assembles and saves a bundle without submitting", async () => {
+    // The registered `mega` tool calls runMegaInternal with the real file system, so a
+    // dry run is the only way to exercise it offline — it must still write the bundle.
+    const server = new MegaPromptMCPServer();
+    const result = await server.handleMega({ config: writeDryRunConfig("mega-handler"), dryRun: true });
+
+    expect(result.success).toBe(true);
+    expect(result.responseFiles).toEqual([]);
+    const content = readFileSync(result.bundlePath!, "utf-8");
+    expect(content).toContain("Handler prompt:");
+    expect(content).toContain("Handler context");
+  });
+
+  test("handleMegaReturn returns the bundle result and no content on a dry run", async () => {
+    const server = new MegaPromptMCPServer();
+    const result = await server.handleMegaReturn({ config: writeDryRunConfig("mega-return-handler"), dryRun: true });
+
+    expect(result.success).toBe(true);
+    expect(result.bundlePath).toBeDefined();
+    // Dry run has no submission, so there is no response content to return — inventing
+    // one here would hide the difference between assembly and submission.
+    expect(result.content).toBeUndefined();
+  });
+
+  test("runMegaCLI assembles a bundle through the dependency-free entry point", async () => {
+    const result = await runMegaCLI({ config: writeDryRunConfig("mega-cli"), dryRun: true });
+
+    expect(result.success).toBe(true);
+    expect(result.outputFiles).toEqual([result.bundlePath]);
+  });
+
+  test("runMegaReturnCLI forwards the same dry-run contract", async () => {
+    const result = await runMegaReturnCLI({ config: writeDryRunConfig("mega-return-cli"), dryRun: true });
+
+    expect(result.success).toBe(true);
+    expect(result.content).toBeUndefined();
+  });
+});
+
+describe("MCP - stdio transport", () => {
+  test("answers framed requests only, keeps stdout clean, and restores console.log", async () => {
+    const enc = new TextEncoder();
+    // A blank line, a notification (no id), and a final unterminated line: only the two
+    // complete request lines may produce a response, and the trailing fragment must stay
+    // buffered rather than being parsed as JSON.
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const chunk of [
+          '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n',
+          "\n",
+          '{"jsonrpc":"2.0","method":"notifications/initialized"}\n',
+          '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{}}}\n',
+          '{"jsonrpc":"2.0","id":3,"method":"init',
+        ]) controller.enqueue(enc.encode(chunk));
+        controller.close();
+      },
+    });
+
+    const originalLog = console.log;
+    const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+    Object.defineProperty(process, "stdin", { value: stream, configurable: true, writable: true });
+
+    const server = new MegaPromptMCPServer();
+    const loggedWhileHandling: unknown[] = [];
+    server.registerTool(
+      { name: "probe", description: "test", inputSchema: { type: "object", properties: {}, required: [] } },
+      async () => {
+        // Application logging must not be able to corrupt the JSON-RPC stream.
+        loggedWhileHandling.push(console.log);
+        console.log("APPLICATION LOG LINE");
+        return { ok: true };
+      }
+    );
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: any) => { stdout.push(String(chunk)); return true; }) as any;
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => { stderr.push(args.map(String).join(" ")); };
+    try {
+      await server.startStdio();
+    } finally {
+      process.stdout.write = originalWrite;
+      console.error = originalError;
+      Object.defineProperty(process, "stdin", originalStdin);
+    }
+
+    expect(stdout).toHaveLength(2);
+    const responses = stdout.map(line => JSON.parse(line));
+    expect(responses.map((r: any) => r.id)).toEqual([1, 2]);
+    expect(responses[0].result.serverInfo.name).toBe("mega-prompt-mcp");
+    expect(responses[1].result.content[0].text).toContain('"ok": true');
+
+    // console.log was redirected to stderr for the duration of the loop, and restored after.
+    expect(loggedWhileHandling[0]).not.toBe(originalLog);
+    expect(console.log).toBe(originalLog);
+    expect(stdout.join("")).not.toContain("APPLICATION LOG LINE");
+    expect(stderr.join("\n")).toContain("APPLICATION LOG LINE");
   });
 });
 

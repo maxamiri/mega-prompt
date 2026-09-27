@@ -162,6 +162,47 @@ describe("interactive - Model Selection", () => {
     expect(result).toBe("model-a");
   });
 
+  test("interactiveModelPicker offers a sort choice on a TTY and honours price", async () => {
+    // The sort question only appears when the provider advertises model_sorting and there
+    // is a terminal to answer it; the listed order must then be the one chosen.
+    promptResponses.push("p"); // Sort by price
+    promptResponses.push("1"); // Pick the first (cheapest) row
+    const result = await withTTY(true, () =>
+      interactiveModelPicker(SAMPLE_MODELS, SAMPLE_PROVIDER_CONFIG, "", mockPrompt)
+    );
+    // model-c is cheapest (0.0000005 + 0.000001), so it heads the price-sorted list.
+    expect(result).toBe("model-c");
+    expect(promptResponses).toHaveLength(0);
+  });
+
+  test("interactiveModelPicker honours an intelligence sort", async () => {
+    promptResponses.push("I"); // Uppercase must be accepted too
+    promptResponses.push("1");
+    const result = await withTTY(true, () =>
+      interactiveModelPicker(SAMPLE_MODELS, SAMPLE_PROVIDER_CONFIG, "", mockPrompt)
+    );
+    // model-b has the highest artificial_analysis intelligence index (92).
+    expect(result).toBe("model-b");
+  });
+
+  test("interactiveModelPicker falls back to alphabetical when the sort answer is unrecognised", async () => {
+    promptResponses.push("x");
+    promptResponses.push("1");
+    const result = await withTTY(true, () =>
+      interactiveModelPicker(SAMPLE_MODELS, SAMPLE_PROVIDER_CONFIG, "", mockPrompt)
+    );
+    expect(result).toBe("model-a");
+  });
+
+  test("interactiveModelPicker never asks to sort without a TTY", async () => {
+    promptResponses.push("1");
+    await withTTY(false, () =>
+      interactiveModelPicker(SAMPLE_MODELS, SAMPLE_PROVIDER_CONFIG, "", mockPrompt)
+    );
+    expect(mockPrompt).toHaveBeenCalledTimes(1);
+    expect(mockPrompt.mock.calls[0][0]).toContain("Your choice");
+  });
+
   test("promptModelSelection asks for no reasoning when the provider cannot send one", async () => {
     // The Anthropic adapter has no reasoning path, so the question must not be asked
     // at all and every selected model gets a null reasoning level.
@@ -342,6 +383,56 @@ describe("interactive - selectModelsLib without configured models", () => {
     await expect(
       withTTY(true, () => selectModelsLib({ noZdr: false }, {}, noListingProvider, undefined, async () => ""))
     ).rejects.toThrow("No model IDs provided");
+  });
+
+  test("an interactive run with a listed model set asks the picker instead of guessing", async () => {
+    // With models_listing supported the provider's list is fetched and the full picker
+    // runs, rather than falling back to manual entry.
+    const listFetch = mock(async (url: string) =>
+      url.includes("/models")
+        ? new Response(JSON.stringify({ data: SAMPLE_MODELS }), { status: 200 })
+        : new Response(JSON.stringify({}), { status: 404 })
+    );
+    const prompt = mock(async (p: string) => {
+      if (p.startsWith("How many models?")) return "1";
+      if (p.includes("Sort models?")) return "p";
+      if (p.includes("Your choice")) return "1";
+      return ""; // default reasoning
+    });
+    const result = await withTTY(true, () =>
+      selectModelsLib({ noZdr: false }, { reasoning: "low" }, SAMPLE_PROVIDER_CONFIG, listFetch as any, prompt as any)
+    );
+    expect(result).toEqual([["model-c", "low"]]);
+    expect(prompt.mock.calls.map(c => String(c[0]))).toContain("Sort models? (i)ntelligence / (p)rice / enter=alphabetical: ");
+  });
+});
+
+describe("interactive - selectModels failure wrapper", () => {
+  test("reports the library error and exits 1 instead of throwing", async () => {
+    // The CLI-facing wrapper turns selectModelsLib's throw into a message plus exit code 1;
+    // the library variant keeps the throw for embedders.
+    const noListingProvider: ProviderConfig = {
+      adapter: "openai-compatible",
+      endpoint: "https://api.example.test/v1/chat/completions",
+      api_key_env: null,
+      supports: { models_listing: false },
+    };
+    const originalExit = process.exit;
+    const originalLog = console.log;
+    let exitCode: number | null = null;
+    const logs: string[] = [];
+    process.exit = ((code?: number) => { exitCode = code ?? 0; throw new Error("process.exit"); }) as any;
+    console.log = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
+    try {
+      await selectModels({ noZdr: false }, { interactive: false }, noListingProvider, undefined, async () => "typed");
+    } catch {
+      // process.exit was stubbed to throw; the recorded code is the observable result.
+    } finally {
+      process.exit = originalExit;
+      console.log = originalLog;
+    }
+    expect(exitCode).toBe(1);
+    expect(logs.join("\n")).toContain("No models configured and not in an interactive TTY");
   });
 });
 

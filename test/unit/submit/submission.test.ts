@@ -2,15 +2,17 @@ import { test, expect, describe, mock, beforeEach } from "bun:test";
 import {
   loadProviders,
   resolveProvider,
+  resolveProviderLib,
   displayProviderModels,
   fetchPricing,
   fetchProviderModels,
   fetchZdrModelIds,
   fetchBestSubprovider,
 } from "../../../src/submit.ts";
-import { checkAndSubmit, checkAndSubmitLib, handleSubmission } from "../../../src/interactive.ts";
+import { checkAndSubmit, checkAndSubmitLib, handleSubmission, handleSubmissionLib } from "../../../src/interactive.ts";
+import type { AgentRunnerInput } from "../../../src/agent.ts";
 import type { MegaPromptConfig, ProviderConfig, ProviderModel } from "../../../src/mega-prompt.ts";
-import { createMockResponse, sseFromChatCompletion, withTTY, SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS, SAMPLE_CHAT_RESPONSE } from "../../test-utils.ts";
+import { createMockResponse, sseFromChatCompletion, withEnv, withTTY, SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS, SAMPLE_CHAT_RESPONSE } from "../../test-utils.ts";
 import { join } from "node:path";
 import { writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 
@@ -65,6 +67,22 @@ describe("submit - Provider Loading", () => {
     } finally {
       process.exit = originalExit;
     }
+  });
+
+  test("resolveProviderLib throws a sorted, actionable error instead of exiting", () => {
+    // The library variant must not kill the host process, and its message has to name the
+    // providers that do exist, sorted, or an embedder cannot tell a typo from a missing file.
+    const providers = {
+      openrouter: { adapter: "openrouter", endpoint: "https://openrouter.ai", api_key_env: "KEY" },
+      anthropic: { adapter: "anthropic", endpoint: "https://api.anthropic.com", api_key_env: "KEY" },
+    };
+    let message = "";
+    try {
+      resolveProviderLib("openai", providers);
+    } catch (e: any) {
+      message = e.message;
+    }
+    expect(message).toBe("Provider 'openai' not found. Available: anthropic, openrouter");
   });
 });
 
@@ -532,5 +550,417 @@ describe("submit - ZDR and context-limit gating", () => {
     );
 
     expect(result.skipped).toEqual(["model-a"]);
+  });
+});
+
+describe("submit - checkAndSubmit exit codes", () => {
+  const exitDir = "/tmp/mega-prompt-exit-output";
+
+  beforeEach(() => {
+    try { rmSync(exitDir, { recursive: true, force: true }); } catch {}
+    mkdirSync(exitDir, { recursive: true });
+  });
+
+  /** /endpoints/zdr answers with zdrIds, /models with a single large-context model,
+   * and the generation request always fails with `generationStatus`. */
+  function exitFetch(zdrIds: string[], generationStatus: number) {
+    return mock(async (url: string | URL | Request) => {
+      const urlStr = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+      if (urlStr.includes("/endpoints/zdr")) {
+        return createMockResponse({ data: zdrIds.map(model_id => ({ model_id })) }) as unknown as Response;
+      }
+      if (urlStr.endsWith("/models")) {
+        return createMockResponse({ data: [{ id: "model-a", name: "Model A", context_length: 1_000_000 }] }) as unknown as Response;
+      }
+      if (urlStr.includes("/endpoints")) {
+        return createMockResponse({ data: { endpoints: [] } }) as unknown as Response;
+      }
+      return new Response("upstream failure", { status: generationStatus });
+    });
+  }
+
+  /** Runs checkAndSubmit with process.exit stubbed, returning the exit code and logs. */
+  async function run(...args: Parameters<typeof checkAndSubmit>): Promise<{ exitCode: number | null; output: string }> {
+    const originalExit = process.exit;
+    const originalLog = console.log;
+    let exitCode: number | null = null;
+    const logs: string[] = [];
+    process.exit = ((code?: number) => { exitCode = code ?? 0; throw new Error("process.exit"); }) as any;
+    console.log = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); };
+    try {
+      await checkAndSubmit(...args);
+    } catch {
+      // process.exit was stubbed to throw; the recorded code is the observable result.
+    } finally {
+      process.exit = originalExit;
+      console.log = originalLog;
+    }
+    return { exitCode, output: logs.join("\n") };
+  }
+
+  test("exits 0 when every model was skipped rather than failing", async () => {
+    // A ZDR-gated run that submits nothing is a clean outcome: the user asked for a
+    // privacy guarantee and got it. Exiting non-zero here would make a passing run look
+    // broken in CI.
+    const { exitCode, output } = await run(
+      "Test prompt",
+      [["model-a", null]],
+      TEST_CFG,
+      SAMPLE_PROVIDER_CONFIG,
+      { interactive: false, enforce_zdr: true },
+      "2024-01-01T00-00-00",
+      exitDir,
+      false,
+      exitFetch(["other-model"], 200)
+    );
+
+    expect(exitCode).toBe(0);
+    expect(output).not.toContain("Some submissions failed");
+    expect(readdirSync(exitDir)).toEqual([]);
+  });
+
+  test("exits 1 and names the failures when a submission errors", async () => {
+    const { exitCode, output } = await run(
+      "Test prompt",
+      [["model-a", null]],
+      TEST_CFG,
+      SAMPLE_PROVIDER_CONFIG,
+      { interactive: false, enforce_zdr: false },
+      "2024-01-01T00-00-00",
+      exitDir,
+      false,
+      exitFetch(["model-a"], 500)
+    );
+
+    expect(exitCode).toBe(1);
+    expect(output).toContain("Some submissions failed:");
+    expect(output).toContain("[model-a]");
+  });
+});
+
+describe("submit - per-model crash isolation", () => {
+  test("a model that throws while saving is reported against that model, not propagated", async () => {
+    // checkAndSubmitLib fans out with Promise.allSettled, so an unexpected throw from one
+    // model's save must not lose the other model's result or reject the whole run.
+    const missingDir = "/tmp/mega-prompt-missing-output-dir/nested";
+    const fetch = mock(async (url: string | URL | Request) => {
+      const urlStr = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+      if (urlStr.includes("/endpoints/zdr")) return createMockResponse({ data: [] }) as unknown as Response;
+      if (urlStr.endsWith("/models")) {
+        return createMockResponse({ data: [{ id: "model-a", name: "Model A", context_length: 1_000_000 }] }) as unknown as Response;
+      }
+      if (urlStr.includes("/endpoints")) return createMockResponse({ data: { endpoints: [] } }) as unknown as Response;
+      return chatCompletionResponse(SAMPLE_CHAT_RESPONSE);
+    });
+
+    const result = await checkAndSubmitLib(
+      "Test prompt",
+      [["model-a", null]],
+      TEST_CFG,
+      { ...SAMPLE_PROVIDER_CONFIG, supports: { ...SAMPLE_PROVIDER_CONFIG.supports, zdr: false } },
+      { interactive: false, enforce_zdr: false },
+      "2024-01-01T00-00-00",
+      missingDir,
+      false,
+      fetch
+    );
+
+    expect(result.submitted).toBe(0);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toStartWith("[model-a]");
+    expect(result.errors[0]).toContain("ENOENT");
+  });
+});
+
+describe("submit - agent mode guards", () => {
+  const agentDir = "/tmp/mega-prompt-agent-guards-output";
+
+  beforeEach(() => {
+    try { rmSync(agentDir, { recursive: true, force: true }); } catch {}
+    mkdirSync(agentDir, { recursive: true });
+  });
+
+  const AGENT_TS = "2024-01-01T00-00-00";
+
+  /** A runner that records its input and reports a completed, empty run. */
+  function recordingRunner() {
+    const seen: AgentRunnerInput[] = [];
+    const runner = mock(async (input: AgentRunnerInput) => {
+      seen.push(input);
+      return { status: "completed", text: "done", toolCalls: [], toolResults: [], steps: [] };
+    });
+    return { seen, runner };
+  }
+
+  /** /endpoints/zdr answers with zdrIds; nothing else is expected to be requested. */
+  function zdrFetch(zdrIds: string[]) {
+    return mock(async (url: string) => {
+      if (url.includes("/endpoints/zdr")) {
+        return createMockResponse({ data: zdrIds.map(model_id => ({ model_id })) }) as unknown as Response;
+      }
+      return createMockResponse({ data: [] }) as unknown as Response;
+    });
+  }
+
+  function agentConfig(submission: Record<string, unknown>, agent?: MegaPromptConfig["agent"]): MegaPromptConfig {
+    return {
+      name: "Agent test",
+      main_prompt: "Do the thing",
+      sections: [],
+      output_dir: agentDir,
+      agent,
+      submission: { mode: "agent", provider: "openrouter", interactive: false, ...submission } as MegaPromptConfig["submission"],
+    };
+  }
+
+  test("refuses to run with no model at all", async () => {
+    const { runner, seen } = recordingRunner();
+    const result = await handleSubmissionLib(
+      "prompt",
+      { noZdr: false },
+      agentConfig({ models: [] }),
+      AGENT_TS,
+      agentDir,
+      { openrouter: SAMPLE_PROVIDER_CONFIG },
+      zdrFetch(["model-a"]) as any,
+      undefined,
+      runner
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("requires at least one model");
+    expect(seen).toHaveLength(0);
+  });
+
+  test("refuses more than one model when a tool can modify the repository", async () => {
+    // Two agents with write/edit/bash enabled could edit the same file concurrently, so
+    // the run is rejected before any request is made.
+    const { runner, seen } = recordingRunner();
+    const result = await handleSubmissionLib(
+      "prompt",
+      { noZdr: false, models: "model-a,model-b" },
+      agentConfig({}, { tools: { write: { enabled: true } } }),
+      AGENT_TS,
+      agentDir,
+      { openrouter: SAMPLE_PROVIDER_CONFIG },
+      zdrFetch(["model-a", "model-b"]) as any,
+      undefined,
+      runner
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("only one model when edit, write, or bash is enabled");
+    expect(seen).toHaveLength(0);
+  });
+
+  test("allows several models when every tool is read-only", async () => {
+    const { runner, seen } = recordingRunner();
+    const result = await handleSubmissionLib(
+      "prompt",
+      { noZdr: false, models: "model-a,model-b" },
+      agentConfig({}, { tools: { write: { enabled: false }, bash: { enabled: false } } }),
+      AGENT_TS,
+      agentDir,
+      { openrouter: SAMPLE_PROVIDER_CONFIG },
+      zdrFetch(["model-a", "model-b"]) as any,
+      undefined,
+      runner
+    );
+
+    expect(result.success).toBe(true);
+    expect(seen.map(i => i.model)).toEqual(["model-a", "model-b"]);
+  });
+
+  test("names the missing API key rather than failing inside the provider SDK", async () => {
+    const { runner, seen } = recordingRunner();
+    const result = await withEnv({ MISSING_AGENT_KEY: undefined }, () =>
+      handleSubmissionLib(
+        "prompt",
+        { noZdr: false, models: "model-a" },
+        agentConfig({ provider: "keyed" }),
+        AGENT_TS,
+        agentDir,
+        { keyed: { ...SAMPLE_PROVIDER_CONFIG, api_key_env: "MISSING_AGENT_KEY" } },
+        undefined,
+        undefined,
+        runner
+      )
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("MISSING_AGENT_KEY is not set.");
+    expect(seen).toHaveLength(0);
+  });
+
+  test("without a resolved provider a bare model ID is rejected up front", async () => {
+    // With no provider config the model is addressed through Mastra's model-string
+    // gateway, which only understands provider/model syntax — a bare ID must fail with
+    // that explanation instead of a provider-side "not a valid model" error.
+    const { runner, seen } = recordingRunner();
+    const result = await handleSubmissionLib(
+      "prompt",
+      { noZdr: false, models: "model-a" },
+      agentConfig({ provider: undefined, api_key_env: undefined, endpoint: undefined }),
+      AGENT_TS,
+      agentDir,
+      {},
+      undefined,
+      undefined,
+      runner
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("must use provider/model syntax or specify submission.provider");
+    expect(seen).toHaveLength(0);
+  });
+
+  test("skips a ZDR-ineligible model instead of submitting it, and runs no tools", async () => {
+    // Agent mode applies the same hard ZDR gate as completion mode: with no terminal to
+    // confirm a relaxation, the model is dropped rather than sent.
+    const { runner, seen } = recordingRunner();
+    const result = await handleSubmissionLib(
+      "prompt",
+      { noZdr: false, models: "model-a" },
+      agentConfig({ enforce_zdr: true, interactive: false }),
+      AGENT_TS,
+      agentDir,
+      { openrouter: SAMPLE_PROVIDER_CONFIG },
+      zdrFetch(["other-model"]) as any,
+      undefined,
+      runner
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.models).toEqual([]);
+    expect(result.error).toContain("All models skipped (ZDR): model-a");
+    expect(seen).toHaveLength(0);
+    expect(readdirSync(agentDir)).toEqual([]);
+  });
+
+  test("prompts for tool approval with the run and tool-call ids in an interactive terminal", async () => {
+    const { runner, seen } = recordingRunner();
+    const prompt = mock(async (p: string) => (/Approve agent tool call/.test(p) ? "y" : ""));
+    await withTTY(true, () =>
+      handleSubmissionLib(
+        "prompt",
+        { noZdr: false, models: "model-a" },
+        agentConfig({ interactive: true, enforce_zdr: false }),
+        AGENT_TS,
+        agentDir,
+        { openrouter: SAMPLE_PROVIDER_CONFIG },
+        zdrFetch(["model-a"]) as any,
+        prompt as any,
+        runner
+      )
+    );
+
+    // The approver is only wired up in an interactive TTY, and the question must identify
+    // the exact pending call.
+    expect(seen).toHaveLength(1);
+    const approved = await seen[0].approve!({ model: "model-a", toolCallId: "call-7", runId: "run-9" });
+    expect(approved).toBe(true);
+    expect(prompt.mock.calls[0][0]).toBe("Approve agent tool call call-7 for model-a (run run-9)? (y/N): ");
+  });
+
+  test("a declined approval prompt is recorded as a refusal", async () => {
+    const { runner, seen } = recordingRunner();
+    const prompt = mock(async (p: string) => (/Approve agent tool call/.test(p) ? "n" : ""));
+    await withTTY(true, () =>
+      handleSubmissionLib(
+        "prompt",
+        { noZdr: false, models: "model-a" },
+        agentConfig({ interactive: true, enforce_zdr: false }),
+        AGENT_TS,
+        agentDir,
+        { openrouter: SAMPLE_PROVIDER_CONFIG },
+        zdrFetch(["model-a"]) as any,
+        prompt as any,
+        runner
+      )
+    );
+
+    expect(await seen[0].approve!({ model: "model-a", toolCallId: "call-7" })).toBe(false);
+  });
+
+  test("no approver is wired up when there is no TTY, so nothing can hang on a prompt", async () => {
+    const { runner, seen } = recordingRunner();
+    await withTTY(false, () =>
+      handleSubmissionLib(
+        "prompt",
+        { noZdr: false, models: "model-a" },
+        agentConfig({ interactive: true, enforce_zdr: false }),
+        AGENT_TS,
+        agentDir,
+        { openrouter: SAMPLE_PROVIDER_CONFIG },
+        zdrFetch(["model-a"]) as any,
+        undefined,
+        runner
+      )
+    );
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0].approve).toBeUndefined();
+  });
+});
+
+describe("submit - unresolvable submission configs", () => {
+  test("an unknown provider name is returned as an error, not an exception", async () => {
+    // resolveProviderLib throws; handleSubmissionLib is a library entry point and must
+    // convert that into a result object so MCP and embedders can report it.
+    const cfg: MegaPromptConfig = {
+      name: "Test",
+      main_prompt: "",
+      sections: [],
+      submission: { provider: "ghost", models: ["model-a"] },
+    };
+    const result = await handleSubmissionLib("prompt", { noZdr: false }, cfg, "2024-01-01T00-00-00", "/tmp", {
+      openrouter: SAMPLE_PROVIDER_CONFIG,
+      openai: SAMPLE_PROVIDER_CONFIG,
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("Provider 'ghost' not found");
+    expect(result.error).toContain("openai, openrouter");
+  });
+
+  test("a submission block naming no provider at all is rejected with the reason", async () => {
+    const cfg: MegaPromptConfig = {
+      name: "Test",
+      main_prompt: "",
+      sections: [],
+      submission: { models: ["model-a"] },
+    };
+    const result = await handleSubmissionLib("prompt", { noZdr: false }, cfg, "2024-01-01T00-00-00", "/tmp", {});
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("must specify 'provider' name or inline 'api_key_env'/'endpoint'");
+  });
+
+  test("handleSubmission logs the error and exits 1, but not for an assembly-only config", async () => {
+    const failing: MegaPromptConfig = {
+      name: "Test",
+      main_prompt: "",
+      sections: [],
+      submission: { models: ["model-a"] },
+    };
+    const assemblyOnly: MegaPromptConfig = { name: "Test", main_prompt: "", sections: [] };
+
+    const originalExit = process.exit;
+    const originalLog = console.log;
+    const exitCodes: (number | null)[] = [];
+    const logs: string[] = [];
+    process.exit = ((code?: number) => { exitCodes.push(code ?? 0); throw new Error("process.exit"); }) as any;
+    console.log = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); };
+    try {
+      await handleSubmission("prompt", { noZdr: false }, failing, "2024-01-01T00-00-00", "/tmp", {}).catch(() => {});
+      // A config with no [submission] block is an assembly-only run: it "fails" with an
+      // assembly-complete note and must not be reported as an error.
+      await handleSubmission("prompt", { noZdr: false }, assemblyOnly, "2024-01-01T00-00-00", "/tmp", {}).catch(() => {});
+    } finally {
+      process.exit = originalExit;
+      console.log = originalLog;
+    }
+
+    expect(exitCodes).toEqual([1]);
+    expect(logs.join("\n")).toContain("must specify 'provider' name");
+    expect(logs.join("\n")).not.toContain("assembly complete");
   });
 });

@@ -2,7 +2,7 @@ import { test, expect, describe, mock, beforeEach, afterEach } from "bun:test";
 import { main, parseArgs, listSections, bundleMinimalConfig, parseTagSet } from "../../src/cli.ts";
 import type { MegaPromptConfig, SectionConfig } from "../../src/mega-prompt.ts";
 import { createMockFS, withMockFS, withEnv, createTempDir, cleanupTempDir } from "../test-utils.ts";
-import { writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 describe("cli - Argument Parsing", () => {
@@ -113,6 +113,26 @@ describe("cli - Argument Parsing", () => {
     process.argv = ["bun", "cli.ts", "--provider-file", "/custom/providers.json"];
     const args = parseArgs();
     expect(args.providerFile).toBe("/custom/providers.json");
+  });
+
+  test("parseArgs handles --known", () => {
+    process.argv = ["bun", "cli.ts", "--known", "/path/known.md"];
+    const args = parseArgs();
+    expect(args.known).toBe("/path/known.md");
+    expect(args.noKnown).toBe(false);
+  });
+
+  test("parseArgs handles --no-known", () => {
+    process.argv = ["bun", "cli.ts", "--no-known"];
+    const args = parseArgs();
+    expect(args.noKnown).toBe(true);
+  });
+
+  test("parseArgs accepts a positive --max-output-tokens", () => {
+    // The invalid values are rejected in "main() guard rails"; this is the accepting path.
+    process.argv = ["bun", "cli.ts", "--max-output-tokens", "4096"];
+    const args = parseArgs();
+    expect(args.maxOutputTokens).toBe(4096);
   });
 });
 
@@ -519,6 +539,40 @@ describe("cli - main() guard rails", () => {
     const result = await run("--list-sections", "--bundle", "/nonexistent/bundle.txt");
     expect(result.exitCode).toBe(1);
     expect(result.output).toContain("--list-sections requires --config");
+  });
+
+  test("--list-sections prints the table and exits 0 without assembling", async () => {
+    const dir = createTempDir("mega-cli-list-sections-");
+    try {
+      writeFileSync(join(dir, "config.json"), JSON.stringify({
+        name: "Sections",
+        main_prompt: "MAIN",
+        sections: [
+          { tag: "ctx", type: "single", path: "ctx.txt", impact: "Context" },
+          { tag: "off", type: "files", path: "src", default: false },
+        ],
+        output_dir: join(dir, "output"),
+      }));
+      const result = await run("--config", join(dir, "config.json"), "--list-sections");
+      expect(result.exitCode).toBe(0);
+      expect(result.output).toContain("ctx");
+      expect(result.output).toContain("off");
+      expect(result.output).toContain("Context");
+      // Listing is a read-only operation: no prompt is assembled or saved.
+      expect(existsSync(join(dir, "output"))).toBe(false);
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+
+  test("--help prints the usage text and exits 0", async () => {
+    const result = await run("--help");
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("Usage:");
+    // Every documented flag must appear, or a user cannot discover it.
+    for (const flag of ["--config", "--dry-run", "--bundle", "--known", "--no-known", "--max-output-tokens"]) {
+      expect(result.output).toContain(flag);
+    }
   });
 
   test("reports a missing bundle file instead of assembling", async () => {
