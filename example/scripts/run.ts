@@ -19,6 +19,13 @@ import { dirname, join, resolve } from "node:path";
 const EXAMPLE_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(EXAMPLE_DIR, "..");
 const TASKS_DIR = join(EXAMPLE_DIR, "tasks");
+
+/** The agent run happens in a container, where the worktree is mounted at
+ * /repo. Paths inside the config are therefore /repo-relative rather than host
+ * absolute, because the container's own /tmp is not the host's /tmp. */
+const CONTAINER_REPO = "/repo";
+/** Kept out of the way of the clone's own files, and gitignored. */
+const CONTAINER_CONFIG = ".mega-example-agent.json";
 const OUT_DIR = join(EXAMPLE_DIR, "output");
 const CLI = join(REPO_ROOT, "src", "cli.ts");
 
@@ -108,13 +115,19 @@ function loadApiKey(): void {
  * Section paths in the task files are written relative to `baseDir`, so they are
  * made absolute here; the bundled files are therefore decided by the task file
  * alone and not by where the resolved config happens to sit.
+ *
+ * `baseDir` is the path baseDir resolves to *inside the process that runs
+ * mega-prompt*, which is not the same as where this script runs. The container
+ * sees the worktree at CONTAINER_REPO, so for the agent run `baseDir` is
+ * CONTAINER_REPO and the config file itself is written to the host worktree
+ * through `configDir`.
  */
 async function buildConfig(
   example: "docs" | "tests",
   dest: string,
   cfg: Json,
   taskName: string,
-  opts: { baseDir?: string; outputDir?: string } = {},
+  opts: { baseDir?: string; configDir?: string; outputDir?: string } = {},
 ): Promise<Json> {
   const baseDir = opts.baseDir ?? REPO_ROOT;
   const task = await readJson(join(TASKS_DIR, `${taskName}.json`));
@@ -143,8 +156,9 @@ async function buildConfig(
   };
 
   if (example === "tests") {
-    // Absolute, and inside the mounted worktree, so the reply, the metadata
-    // sidecar, and the reasoning trace are copied back out after the run.
+    // Inside the mounted worktree as the container sees it, so the reply, the
+    // metadata sidecar, and the reasoning trace land on the host and are copied
+    // back out after the run.
     out.output_dir = join(baseDir, task.output_dir ?? "example-output");
     out.agent = {
       max_steps: cfg.agent?.max_steps ?? 60,
@@ -157,7 +171,7 @@ async function buildConfig(
     };
   }
 
-  await mkdir(resolve(dest, ".."), { recursive: true });
+  await mkdir(resolve(opts.configDir ?? dest, ".."), { recursive: true });
   await writeFile(dest, JSON.stringify(out, null, 2) + "\n");
   return out;
 }
@@ -291,8 +305,11 @@ async function runTests(cfg: Json, skipBuild: boolean): Promise<void> {
   // The resolved config must live inside the mounted worktree: agent tools take
   // their working directory from the config file's directory, so a config kept
   // anywhere else would aim read/edit/write/bash at a different tree.
-  const cfgPath = join(worktree, ".mega-example-agent.json");
-  await buildConfig("tests", cfgPath, cfg, "test-coverage", { baseDir: worktree });
+  const cfgPath = join(worktree, CONTAINER_CONFIG);
+  await buildConfig("tests", cfgPath, cfg, "test-coverage", {
+    baseDir: CONTAINER_REPO,
+    configDir: worktree,
+  });
 
   loadApiKey();
   if (cfg.docker?.build !== false && !skipBuild) {
@@ -344,7 +361,7 @@ async function runTests(cfg: Json, skipBuild: boolean): Promise<void> {
       "-e", "HOME=/tmp",
       ...mounts,
       image,
-      "--config", "/repo/.mega-example-agent.json",
+      "--config", `/repo/${CONTAINER_CONFIG}`,
     ], { env: dockerEnv() });
 
     const containerOut = join(worktree, "example-output");
