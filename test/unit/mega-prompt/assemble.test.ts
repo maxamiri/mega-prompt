@@ -255,6 +255,36 @@ describe("mega-prompt - Glob Matching", () => {
     expect(result).toContain("other/x.txt");
   });
 
+  test("a trailing bare ** collects every file below the directory", () => {
+    // `dir/**` used to match nothing at all, which is the one thing nobody
+    // writing a recursive glob intends. It must behave as `dir/**/*`.
+    const section = { tag: "all", type: "glob" as const, path: "dir/**" };
+    const result = assemblePrompt(
+      { ...testConfig, sections: [section] },
+      new Set(["all"]),
+      fs
+    );
+    expect(result).toContain("dir/b.txt");
+    expect(result).toContain("dir/sub/c.txt");
+    expect(result).toContain("dir/sub/deep/d.txt");
+    expect(result).not.toContain("a.txt");
+    expect(result).not.toContain("other/x.txt");
+  });
+
+  test("a bare ** at the root collects every file at any depth", () => {
+    const section = { tag: "all", type: "glob" as const, path: "**" };
+    const result = assemblePrompt(
+      { ...testConfig, sections: [section] },
+      new Set(["all"]),
+      fs
+    );
+    expect(result).toContain("a.txt");
+    expect(result).toContain("dir/b.txt");
+    expect(result).toContain("dir/sub/c.txt");
+    expect(result).toContain("dir/sub/deep/d.txt");
+    expect(result).toContain("other/x.txt");
+  });
+
   test("globWalk matches specific directory", () => {
     const section = { tag: "sub", type: "glob" as const, path: "dir/sub/*.txt" };
     const result = assemblePrompt(

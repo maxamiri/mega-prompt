@@ -378,7 +378,20 @@ Used when `submission.mode` is `agent`:
 | `tools` | Per-tool settings for `read`, `bash`, `edit`, and `write`. |
 
 Each tool entry accepts `enabled`, `require_approval`, and the `max_file_chars`,
-`timeout`, and `env` limits that apply to it. Any other key, such as `roots`
+`timeout`, and `env` limits that apply to it. Which limit applies to which tool
+is fixed, and the others are read and ignored rather than honoured:
+
+| Tool | `enabled` | `require_approval` | `max_file_chars` | `timeout` | `env` |
+|------|-----------|--------------------|------------------|-----------|-------|
+| `read` | yes | ignored (read is never gated) | yes (default 200,000) | ignored | ignored |
+| `bash` | yes | yes | yes (default 100,000) | yes (default 120s) | yes |
+| `edit` | yes | yes | ignored | ignored | ignored |
+| `write` | yes | yes | ignored | ignored | ignored |
+
+`read` and `write` are synchronous file operations, so a timeout or an
+environment override has nothing to apply to; `edit` and `write` rewrite whole
+files and are bounded by the filesystem rather than by a character cap. Any
+other key, such as `roots`
 or `allowed_commands`, is rejected when the config loads: enabled tools are not
 restricted by path or command, and Mega-Prompt does not pretend otherwise. `read` is enabled by default; the
 others are off until enabled and require approval unless `require_approval` is
@@ -445,7 +458,7 @@ config file.
 |---|---|
 | `single` | Includes one file from `path`. |
 | `files` | Includes matching files directly inside `path`; supports `extensions` and `exclude`. |
-| `glob` | Includes files matching a glob pattern in `path`; supports `*`, `?`, and recursive `**`. |
+| `glob` | Includes files matching a glob pattern in `path`; supports `*`, `?`, and recursive `**`. A trailing `**` means everything below the directory, so `dir/**` behaves as `dir/**/*` and collects files at any depth. |
 | `command` | Runs the argument array as a subprocess and includes stdout; it can invoke a local application or source adapter. |
 
 Commands run with the config directory as their working directory. Their

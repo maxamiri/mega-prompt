@@ -284,7 +284,11 @@ function globWalk(segments: string[], baseDir: string, fs: FileSystemOps): strin
   const [first, ...rest] = segments;
 
   if (first === "**") {
-    const results = rest.length === 0 ? [] : globWalk(rest, baseDir, fs);
+    // A trailing bare `**` is how people write "everything under here". Python's
+    // glob returns just the directory for `dir/**`, which is useless for a
+    // section that includes files, so treat it as `**/*` and collect every file
+    // at any depth instead of silently matching nothing.
+    const results = rest.length === 0 ? globWalk([first, "*"], baseDir, fs) : globWalk(rest, baseDir, fs);
     if (fs.exists(baseDir)) {
       for (const entry of fs.readdir(baseDir).sort()) {
         const full = fs.join(baseDir, entry);
