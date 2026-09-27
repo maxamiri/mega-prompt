@@ -377,14 +377,6 @@ export function resolveMaxSteps(toolsEnabled: boolean, agent: AgentConfig | unde
   return toolsEnabled ? (agent?.max_steps ?? 100) : 1;
 }
 
-/** What one settled stream produced, reduced to what the approval loop needs. */
-export interface ApprovalTurn {
-  status: AgentRunResult["status"];
-  runId?: string;
-  toolCallId?: string;
-  result: AgentRunResult;
-}
-
 /** Drives one agent run, carrying the same options into every continuation.
  *
  * A tool call gated on `require_approval` makes the run suspend. The loop drains
