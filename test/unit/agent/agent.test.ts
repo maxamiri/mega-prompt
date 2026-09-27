@@ -120,6 +120,90 @@ describe("agent local tools", () => {
     expect(tools.edit).toBeUndefined();
   });
 
+  test("read truncates at max_file_chars and says how much was omitted", async () => {
+    // The truncation note is part of the tool contract: the model must be able to
+    // tell that content was dropped and continue with offset/limit.
+    const fs = createMockFS({ "/repo/big.txt": "x".repeat(50) });
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({ tools: { read: { enabled: true, max_file_chars: 10 } } }),
+      fileOps: asAgentFS(fs),
+    });
+
+    const result = await tools.read.execute({ path: "big.txt" }, {} as any);
+    expect(result.content).toBe(`${"x".repeat(10)}\n[... truncated, 40 characters omitted ...]`);
+  });
+
+  test("edit refuses an oldText that matches more than one region", async () => {
+    const fs = createMockFS({ "/repo/dup.ts": "const a = 1;\nconst b = 1;\n" });
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({ tools: { edit: { enabled: true, require_approval: false } } }),
+      fileOps: asAgentFS(fs),
+    });
+
+    expect(tools.edit.execute({ path: "dup.ts", edits: [{ oldText: " = 1;", newText: " = 2;" }] }, {} as any))
+      .rejects.toThrow("oldText must match a unique region of the file");
+    // The file is untouched: a rejected edit is all-or-nothing, not partially applied.
+    expect(fs.readFile("/repo/dup.ts")).toBe("const a = 1;\nconst b = 1;\n");
+  });
+
+  test("edit refuses overlapping edits rather than applying them in an arbitrary order", async () => {
+    const fs = createMockFS({ "/repo/overlap.ts": "alpha beta gamma" });
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({ tools: { edit: { enabled: true, require_approval: false } } }),
+      fileOps: asAgentFS(fs),
+    });
+
+    expect(tools.edit.execute({
+      path: "overlap.ts",
+      edits: [{ oldText: "alpha beta", newText: "A" }, { oldText: "beta gamma", newText: "B" }],
+    }, {} as any)).rejects.toThrow("Edits must not overlap");
+    expect(fs.readFile("/repo/overlap.ts")).toBe("alpha beta gamma");
+  });
+
+  test("edit applies several disjoint edits regardless of the order they were requested in", async () => {
+    const fs = createMockFS({ "/repo/two.ts": "first\nmiddle\nlast\n" });
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({ tools: { edit: { enabled: true, require_approval: false } } }),
+      fileOps: asAgentFS(fs),
+    });
+
+    // Edits are sorted by position internally, so a later edit that appears earlier
+    // in the file still lands in the right place.
+    await tools.edit.execute({
+      path: "two.ts",
+      edits: [{ oldText: "last", newText: "LAST" }, { oldText: "first", newText: "FIRST" }],
+    }, {} as any);
+    expect(fs.readFile("/repo/two.ts")).toBe("FIRST\nmiddle\nLAST\n");
+  });
+
+  test("bash truncates oversized stdout and stderr at the configured limit", async () => {
+    const fs = createMockFS({ "/repo/src/main.ts": "before" });
+    const spawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("o".repeat(20)),
+      stderr: new TextEncoder().encode("e".repeat(20)),
+    }));
+    const tools = createLocalTools({
+      prompt: "",
+      model: "openrouter/test",
+      config: agentConfig({ tools: { bash: { enabled: true, require_approval: false, max_file_chars: 5 } } }),
+      fileOps: asAgentFS(fs),
+      spawnSync: spawn as any,
+    });
+
+    const result = await tools.bash.execute({ command: "noisy" }, {} as any);
+    expect(result.stdout).toBe(`${"o".repeat(5)}\n[... truncated, 15 characters omitted ...]`);
+    expect(result.stderr).toBe(`${"e".repeat(5)}\n[... truncated, 15 characters omitted ...]`);
+  });
+
   test("bash executes any command, matching pi, with full environment inheritance", async () => {
     const fs = createMockFS({ "/repo/src/main.ts": "before" });
     const spawn = mock((cmd: string[]) => ({

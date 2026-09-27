@@ -490,6 +490,23 @@ export function withEnv<T>(env: Record<string, string | undefined>, fn: () => T 
   }
 }
 
+/** Runs `fn` with process.stdin.isTTY forced to `value` (default true), restoring the
+ * original descriptor afterwards. Several code paths branch on isTTY() — the interactive
+ * model picker and the ZDR / context-limit confirmations are unreachable without it —
+ * and the test runner itself is never a TTY, so tests must set it explicitly. */
+export function withTTY<T>(value: boolean, fn: () => T | Promise<T>): T | Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value, configurable: true, writable: true });
+  const restore = () => {
+    if (original) Object.defineProperty(process.stdin, "isTTY", original);
+    else delete (process.stdin as { isTTY?: boolean }).isTTY;
+  };
+  const result = fn();
+  if (result instanceof Promise) return result.finally(restore);
+  restore();
+  return result;
+}
+
 export function withConsoleOutput<T>(fn: () => T | Promise<T>): { output: string; result: T } {
   const logs: string[] = [];
   const originalLog = console.log;

@@ -451,6 +451,166 @@ describe("mega-prompt - Convert Functionality", () => {
     expect(result).toContain("Error: converter failed");
     expect(result).not.toContain("original content");
   });
+
+  test("an unconfigured converter engine is reported per file, not silently skipped", () => {
+    // Only registry entries and pandoc/pandac have a command; anything else has to
+    // surface as a visible error block rather than an empty section.
+    const mockSpawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("never used"),
+      stderr: new TextEncoder().encode(""),
+    }));
+
+    const section = {
+      tag: "conv",
+      type: "single" as const,
+      path: "input.txt",
+      convert: { engine: "libreoffice", to: "markdown" },
+    };
+
+    const result = assemblePrompt(
+      { ...testConfig, converters: {}, sections: [section] },
+      new Set(["conv"]),
+      fs,
+      mockSpawn
+    );
+    expect(result).toContain("[Error: unknown converter engine 'libreoffice']");
+    expect(result).not.toContain("never used");
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  test("convert.args are appended after the template's {args} placeholder", () => {
+    const mockSpawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("converted"),
+      stderr: new TextEncoder().encode(""),
+    }));
+
+    const section = {
+      tag: "conv",
+      type: "single" as const,
+      path: "input.txt",
+      convert: { engine: "custom", to: "markdown", args: ["--columns", "80"] },
+    };
+
+    assemblePrompt(
+      { ...testConfig, sections: [section], converters: { custom: ["my-converter", "{input}", "{args}"] } },
+      new Set(["conv"]),
+      fs,
+      mockSpawn
+    );
+    expect(mockSpawn).toHaveBeenCalledWith(
+      ["my-converter", "/config/input.txt", "--columns", "80"],
+      expect.any(Object)
+    );
+  });
+
+  test("a files convert section converts only the extension-filtered, non-excluded files", () => {
+    const mockSpawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode(`converted ${cmd[1]}`),
+      stderr: new TextEncoder().encode(""),
+    }));
+    const testFs = createMockFS({
+      "/config/docs/a.md": "# A",
+      "/config/docs/b.md": "# B",
+      "/config/docs/skip.md": "# skip",
+      "/config/docs/notes.txt": "plain",
+    });
+
+    const section = {
+      tag: "conv",
+      type: "files" as const,
+      path: "docs",
+      extensions: [".md"],
+      exclude: ["skip.md"],
+      convert: { engine: "custom", to: "markdown" },
+    };
+
+    const result = assemblePrompt(
+      { ...testConfig, sections: [section], converters: { custom: ["conv", "{input}"] } },
+      new Set(["conv"]),
+      testFs,
+      mockSpawn
+    );
+    expect(result).toContain("converted /config/docs/a.md");
+    expect(result).toContain("converted /config/docs/b.md");
+    expect(result).not.toContain("skip.md");
+    expect(result).not.toContain("notes.txt");
+  });
+
+  test("a glob convert section converts every match and labels each with its format", () => {
+    const mockSpawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("converted body"),
+      stderr: new TextEncoder().encode(""),
+    }));
+    const testFs = createMockFS({
+      "/config/a.md": "# A",
+      "/config/docs/b.md": "# B",
+    });
+
+    const section = {
+      tag: "conv",
+      type: "glob" as const,
+      path: "**/*.md",
+      convert: { engine: "custom", to: "html" },
+    };
+
+    const result = assemblePrompt(
+      { ...testConfig, sections: [section], converters: { custom: ["conv", "{input}"] } },
+      new Set(["conv"]),
+      testFs,
+      mockSpawn
+    );
+    // The extension is mapped to a source format and echoed in the provenance comment.
+    expect(result).toContain("<!-- converted from a.md (markdown→html) -->");
+    expect(result).toContain("<!-- converted from docs/b.md (markdown→html) -->");
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+  });
+
+  test("a convert section matching no files reports that instead of an empty block", () => {
+    const mockSpawn = mock(() => ({ exitCode: 0, stdout: new TextEncoder().encode(""), stderr: new TextEncoder().encode("") }));
+    const testFs = createMockFS({ "/config/other.txt": "unrelated" });
+
+    const section = {
+      tag: "conv",
+      type: "files" as const,
+      path: "empty-dir",
+      convert: { engine: "custom", to: "markdown" },
+    };
+
+    const result = assemblePrompt(
+      { ...testConfig, sections: [section], converters: { custom: ["conv", "{input}"] } },
+      new Set(["conv"]),
+      testFs,
+      mockSpawn
+    );
+    expect(result).toContain("[Error: no input files matched for convert section 'conv']");
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  test("the pandac engine passes convert.args through as --args", () => {
+    const mockSpawn = mock((cmd: string[]) => ({
+      exitCode: 0,
+      stdout: new TextEncoder().encode("# Converted"),
+      stderr: new TextEncoder().encode(""),
+    }));
+    const testFs = createMockFS({ "/config/doc.md": "# Original" });
+
+    const section = {
+      tag: "conv",
+      type: "single" as const,
+      path: "doc.md",
+      convert: { engine: "pandac", to: "html", args: ["--wrap=none"] },
+    };
+
+    assemblePrompt({ ...testConfig, converters: {}, sections: [section] }, new Set(["conv"]), testFs, mockSpawn);
+    expect(mockSpawn).toHaveBeenCalledWith(
+      expect.arrayContaining(["bun", "--input", "/config/doc.md", "--from", "markdown", "--to", "html", "--args", "--wrap=none"]),
+      expect.any(Object)
+    );
+  });
 });
 
 describe("mega-prompt - Sanitization", () => {

@@ -1,7 +1,7 @@
 import { test, expect, describe, mock, beforeEach, afterEach } from "bun:test";
 import { main, parseArgs, listSections, bundleMinimalConfig, parseTagSet } from "../../src/cli.ts";
 import type { MegaPromptConfig, SectionConfig } from "../../src/mega-prompt.ts";
-import { createMockFS, withMockFS, withEnv } from "../../test-utils.ts";
+import { createMockFS, withMockFS, withEnv, createTempDir, cleanupTempDir } from "../test-utils.ts";
 import { writeFileSync, mkdirSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -404,4 +404,114 @@ describe("cli - Section types integration", () => {
     expect(prompt).not.toContain("sk-secret123");
     expect(prompt).not.toContain("hunter2");
   });
+});
+
+describe("cli - main() guard rails", () => {
+  const originalArgv = process.argv;
+  const originalExit = process.exit;
+  let exitCode: number | null = null;
+  let logs: string[] = [];
+
+  beforeEach(() => {
+    exitCode = null;
+    process.exit = ((code?: number) => { exitCode = code ?? 0; throw new Error(`process.exit:${code ?? 0}`); }) as any;
+  });
+
+  afterEach(() => {
+    process.exit = originalExit;
+    process.argv = originalArgv;
+  });
+
+  /** Runs main() with the given argv, capturing the exit code and log output. */
+  async function run(...argv: string[]): Promise<{ exitCode: number | null; output: string }> {
+    // Reset per call, not per test: a test that calls run() twice must see only
+    // its own output, or a not.toContain assertion is meaningless.
+    logs = [];
+    process.argv = ["bun", "cli.ts", ...argv];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
+    try {
+      await main();
+    } catch {
+      // process.exit was stubbed to throw; the recorded code is the observable result.
+    } finally {
+      console.log = originalLog;
+    }
+    return { exitCode, output: logs.join("\n") };
+  }
+
+  test("refuses to run without --config, --show-models, or --bundle", async () => {
+    const result = await run("--dry-run");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("--config/-c is required");
+  });
+
+  test("--max-output-tokens rejects a non-positive value", async () => {
+    const result = await run("--config", "/nonexistent.json", "--max-output-tokens", "0");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("--max-output-tokens expects a positive integer, got '0'");
+  });
+
+  test("--max-output-tokens rejects a non-numeric value", async () => {
+    const result = await run("--config", "/nonexistent.json", "--max-output-tokens", "lots");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("--max-output-tokens expects a positive integer, got 'lots'");
+  });
+
+  test("--list-sections requires --config", async () => {
+    const result = await run("--list-sections", "--bundle", "/nonexistent/bundle.txt");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("--list-sections requires --config");
+  });
+
+  test("reports a missing bundle file instead of assembling", async () => {
+    const result = await run("--bundle", "/nonexistent/bundle.txt", "--dry-run");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("bundle file not found");
+  });
+
+  test("a bundle is used verbatim and no assembly happens in dry-run", async () => {
+    const dir = createTempDir("mega-cli-bundle-");
+    try {
+      const bundlePath = join(dir, "bundle.txt");
+      writeFileSync(bundlePath, "PRE-ASSEMBLED");
+      const result = await run("--bundle", bundlePath, "--dry-run");
+      expect(result.exitCode).toBeNull();
+      expect(result.output).toContain("Loaded bundle from");
+      expect(result.output).toContain("Dry run complete (bundle loaded, no assembly needed).");
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+
+  test("--include and --exclude narrow the assembled sections", async () => {
+    const dir = createTempDir("mega-cli-tags-");
+    try {
+      writeFileSync(join(dir, "config.json"), JSON.stringify({
+        name: "Tags",
+        main_prompt: "MAIN",
+        sections: [
+          { tag: "a", type: "single", path: "a.txt" },
+          { tag: "b", type: "single", path: "b.txt" },
+          { tag: "c", type: "single", path: "c.txt" },
+        ],
+        output_dir: join(dir, "output"),
+      }));
+      writeFileSync(join(dir, "a.txt"), "AAA");
+      writeFileSync(join(dir, "b.txt"), "BBB");
+      writeFileSync(join(dir, "c.txt"), "CCC");
+
+      const result = await run("--config", join(dir, "config.json"), "--include", "a,b", "--exclude", "b", "--dry-run");
+      expect(result.output).toContain("Assembling prompt with sections: a");
+
+      const saved = readdirSync(join(dir, "output")).filter(n => n.endsWith(".txt"));
+      expect(saved).toHaveLength(1);
+      const prompt = readFileSync(join(dir, "output", saved[0]), "utf-8");
+      expect(prompt).toContain("AAA");
+      expect(prompt).not.toContain("BBB");
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+
 });

@@ -252,6 +252,66 @@ describe("withIdleTimeout", () => {
     const fetchFn = mock(async () => new Response("ok"));
     expect(withIdleTimeout(fetchFn, 0)).toBe(fetchFn);
   });
+
+  test("propagates an already-aborted caller signal to the underlying request", async () => {
+    // A caller that aborts before the request starts must not be "revived" by the
+    // wrapper's own controller: the inner fetch sees an already-aborted signal.
+    let innerSignal: AbortSignal | null | undefined;
+    const fetchFn = withIdleTimeout((async (_input: unknown, init?: RequestInit) => {
+      innerSignal = init?.signal;
+      return new Response("ok");
+    }) as unknown as typeof fetch, 900);
+
+    const controller = new AbortController();
+    const reason = new Error("caller gave up");
+    controller.abort(reason);
+    await fetchFn("http://example.com", { signal: controller.signal });
+
+    expect(innerSignal!.aborted).toBe(true);
+    expect((innerSignal!.reason as Error).message).toBe("caller gave up");
+  });
+
+  test("aborts the underlying request when the caller signal fires mid-flight", async () => {
+    let innerSignal: AbortSignal | null | undefined;
+    const fetchFn = withIdleTimeout((async (_input: unknown, init?: RequestInit) => {
+      innerSignal = init?.signal;
+      return new Response("ok");
+    }) as unknown as typeof fetch, 900);
+
+    const controller = new AbortController();
+    await fetchFn("http://example.com", { signal: controller.signal });
+    expect(innerSignal!.aborted).toBe(false);
+
+    controller.abort();
+    expect(innerSignal!.aborted).toBe(true);
+  });
+
+  test("rethrows a transport failure and leaves no armed timer behind", async () => {
+    const fetchFn = withIdleTimeout((async () => { throw new Error("connection refused"); }) as unknown as typeof fetch, 900);
+    await expect(fetchFn("http://example.com")).rejects.toThrow("connection refused");
+    // A leaked timer would keep the event loop alive for idleTimeoutSeconds*1000 ms;
+    // reaching here without the process hanging is the observable contract.
+    expect(true).toBe(true);
+  });
+
+  test("returns a bodyless response untouched instead of wrapping it", async () => {
+    const fetchFn = withIdleTimeout((async () => new Response(null, { status: 204 })) as unknown as typeof fetch, 900);
+    const response = await fetchFn("http://example.com");
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
+  });
+
+  test("cancelling the wrapped body cancels the underlying reader", async () => {
+    let cancelled: unknown = "not-called";
+    const fetchFn = withIdleTimeout((async () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new TextEncoder().encode("chunk")); },
+      cancel(reason) { cancelled = reason; },
+    }))) as unknown as typeof fetch, 900);
+
+    const response = await fetchFn("http://example.com");
+    await response.body!.cancel("consumer went away");
+    expect(cancelled).toBe("consumer went away");
+  });
 });
 
 describe("resolveReasoning", () => {

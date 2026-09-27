@@ -10,7 +10,7 @@ import {
 } from "../../../src/submit.ts";
 import { checkAndSubmit, checkAndSubmitLib, handleSubmission } from "../../../src/interactive.ts";
 import type { MegaPromptConfig, ProviderConfig, ProviderModel } from "../../../src/mega-prompt.ts";
-import { createMockResponse, sseFromChatCompletion, SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS, SAMPLE_CHAT_RESPONSE } from "../../test-utils.ts";
+import { createMockResponse, sseFromChatCompletion, withTTY, SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, SAMPLE_ZDR_MODELS, SAMPLE_ENDPOINTS, SAMPLE_CHAT_RESPONSE } from "../../test-utils.ts";
 import { join } from "node:path";
 import { writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 
@@ -383,5 +383,154 @@ describe("submit - API Submission", () => {
     expect(result.errors.length).toBeGreaterThan(0);
     const files = readdirSync(testOutputDir);
     expect(files.some((f: string) => f.endsWith("_debug.txt"))).toBe(true);
+  });
+});
+
+describe("submit - ZDR and context-limit gating", () => {
+  const gateDir = "/tmp/mega-prompt-gate-output";
+
+  beforeEach(() => {
+    try { rmSync(gateDir, { recursive: true, force: true }); } catch {}
+    mkdirSync(gateDir, { recursive: true });
+  });
+
+  /** /models answers with a single model carrying the given context length; /endpoints/zdr
+   * answers with the given ZDR-eligible id set. Anything else 404s. */
+  function gateFetch(zdrIds: string[], contextLength: number) {
+    return mock(async (url: string | URL | Request) => {
+      const urlStr = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+      if (urlStr.includes("/endpoints/zdr")) {
+        return createMockResponse({ data: zdrIds.map(model_id => ({ model_id })) }) as unknown as Response;
+      }
+      if (urlStr.endsWith("/models")) {
+        return createMockResponse({ data: [{ id: "model-a", name: "Model A", context_length: contextLength }] }) as unknown as Response;
+      }
+      if (urlStr.includes("/endpoints")) {
+        return createMockResponse({ data: { endpoints: [] } }) as unknown as Response;
+      }
+      return chatCompletionResponse(SAMPLE_CHAT_RESPONSE);
+    });
+  }
+
+  test("a model without ZDR support is skipped in a non-interactive run", async () => {
+    // ZDR enforcement is a hard privacy gate: without an interactive terminal to
+    // confirm a relaxation, the model is dropped rather than submitted unencrypted.
+    const result = await checkAndSubmitLib(
+      "Test prompt",
+      [["model-a", null]],
+      TEST_CFG,
+      SAMPLE_PROVIDER_CONFIG,
+      { interactive: false, enforce_zdr: true },
+      "2024-01-01T00-00-00",
+      gateDir,
+      false,
+      gateFetch(["other-model"], 1_000_000)
+    );
+
+    expect(result.submitted).toBe(0);
+    expect(result.skipped).toEqual(["model-a"]);
+    expect(result.errors).toEqual([]);
+    expect(readdirSync(gateDir).filter(f => f.startsWith("mega-reply-"))).toEqual([]);
+  });
+
+  test("--no-zdr submits the same model instead of skipping it", async () => {
+    const result = await checkAndSubmitLib(
+      "Test prompt",
+      [["model-a", null]],
+      TEST_CFG,
+      SAMPLE_PROVIDER_CONFIG,
+      { interactive: false, enforce_zdr: true },
+      "2024-01-01T00-00-00",
+      gateDir,
+      true,
+      gateFetch(["other-model"], 1_000_000)
+    );
+
+    expect(result.submitted).toBe(1);
+    expect(result.skipped).toEqual([]);
+  });
+
+  test("an interactive ZDR prompt that is declined skips the model", async () => {
+    const prompt = mock(async () => "n");
+    const result = await withTTY(true, () =>
+      checkAndSubmitLib(
+        "Test prompt",
+        [["model-a", null]],
+        TEST_CFG,
+        SAMPLE_PROVIDER_CONFIG,
+        { interactive: true, enforce_zdr: true },
+        "2024-01-01T00-00-00",
+        gateDir,
+        false,
+        gateFetch(["other-model"], 1_000_000),
+        undefined,
+        prompt as any
+      )
+    );
+
+    expect(result.skipped).toEqual(["model-a"]);
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  test("an interactive ZDR prompt that is accepted submits without ZDR", async () => {
+    const prompt = mock(async () => "y");
+    const result = await withTTY(true, () =>
+      checkAndSubmitLib(
+        "Test prompt",
+        [["model-a", null]],
+        TEST_CFG,
+        SAMPLE_PROVIDER_CONFIG,
+        { interactive: true, enforce_zdr: true },
+        "2024-01-01T00-00-00",
+        gateDir,
+        false,
+        gateFetch(["other-model"], 1_000_000),
+        undefined,
+        prompt as any
+      )
+    );
+
+    expect(result.submitted).toBe(1);
+    expect(result.skipped).toEqual([]);
+  });
+
+  test("a prompt larger than the model's context is skipped in a non-interactive run", async () => {
+    // 40k characters is ~12k tokens, comfortably over the 1k-token limit below.
+    const result = await checkAndSubmitLib(
+      "x".repeat(40_000),
+      [["model-a", null]],
+      TEST_CFG,
+      SAMPLE_PROVIDER_CONFIG,
+      { interactive: false, enforce_zdr: false },
+      "2024-01-01T00-00-00",
+      gateDir,
+      false,
+      gateFetch(["model-a"], 1000)
+    );
+
+    expect(result.submitted).toBe(0);
+    expect(result.skipped).toEqual(["model-a"]);
+    expect(readdirSync(gateDir).filter(f => f.startsWith("mega-reply-"))).toEqual([]);
+  });
+
+  test("declining the context-limit override skips the model", async () => {
+    const prompt = mock(async () => "n");
+    const result = await withTTY(true, () =>
+      checkAndSubmitLib(
+        "x".repeat(40_000),
+        [["model-a", null]],
+        TEST_CFG,
+        SAMPLE_PROVIDER_CONFIG,
+        { interactive: true, enforce_zdr: false },
+        "2024-01-01T00-00-00",
+        gateDir,
+        false,
+        gateFetch(["model-a"], 1000),
+        undefined,
+        prompt as any
+      )
+    );
+
+    expect(result.skipped).toEqual(["model-a"]);
   });
 });

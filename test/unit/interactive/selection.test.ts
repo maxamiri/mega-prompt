@@ -4,12 +4,14 @@ import {
   interactiveModelPicker, 
   promptModelSelection, 
   selectModels,
+  selectModelsLib,
   handleSubmissionLib,
   normalizeReasoningList,
   resolveSubmissionConfig,
+  resolveSubmissionConfigLib,
 } from "../../../src/interactive.ts";
 import type { ProviderConfig, ProviderModel, SubmissionConfig } from "../../../src/mega-prompt.ts";
-import { SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS } from "../../test-utils.ts";
+import { SAMPLE_PROVIDER_CONFIG, SAMPLE_MODELS, withTTY } from "../../test-utils.ts";
 
 describe("interactive - fuzzyMatchModel", () => {
   test("returns exact match for full model ID", () => {
@@ -144,6 +146,40 @@ describe("interactive - Model Selection", () => {
     
     expect(result[0][1]).toBe("high");
   });
+
+  test("interactiveModelPicker re-asks after an out-of-range number", async () => {
+    promptResponses.push("9"); // Out of range
+    promptResponses.push("2"); // Valid on the retry
+    const result = await interactiveModelPicker(SAMPLE_MODELS, SAMPLE_PROVIDER_CONFIG, "", mockPrompt);
+    expect(result).toBe("model-b");
+    expect(mockPrompt).toHaveBeenCalledTimes(2);
+  });
+
+  test("interactiveModelPicker falls back to the default when a search yields no follow-up choice", async () => {
+    promptResponses.push("zzz"); // No matches
+    promptResponses.push("");   // Enter on the empty default
+    const result = await interactiveModelPicker(SAMPLE_MODELS, SAMPLE_PROVIDER_CONFIG, "", mockPrompt);
+    expect(result).toBe("model-a");
+  });
+
+  test("promptModelSelection asks for no reasoning when the provider cannot send one", async () => {
+    // The Anthropic adapter has no reasoning path, so the question must not be asked
+    // at all and every selected model gets a null reasoning level.
+    const anthropic: ProviderConfig = {
+      adapter: "anthropic",
+      endpoint: "https://api.anthropic.test/v1/messages",
+      api_key_env: null,
+      supports: { reasoning: true },
+    };
+    promptResponses.push("2"); // Number of models
+    promptResponses.push("1"); // Model 1
+    promptResponses.push("2"); // Model 2
+
+    const result = await promptModelSelection(SAMPLE_MODELS, anthropic, "high", mockPrompt);
+    expect(result).toEqual([["model-a", null], ["model-b", null]]);
+    // Two model picks, no reasoning prompts.
+    expect(mockPrompt).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("interactive - selectModels", () => {
@@ -274,5 +310,51 @@ describe("interactive - resolveSubmissionConfig", () => {
     const result = resolveSubmissionConfig(cfg, {}, providers);
     expect(result[0]).toBeNull();
     expect(result[1]).toBeNull();
+  });
+});
+
+describe("interactive - selectModelsLib without configured models", () => {
+  const noListingProvider: ProviderConfig = {
+    adapter: "openai-compatible",
+    endpoint: "https://api.example.test/v1/chat/completions",
+    api_key_env: null,
+    supports: { models_listing: false },
+  };
+
+  test("refuses to guess when there is no TTY to prompt in", async () => {
+    // Non-interactive callers must get a clear, actionable error rather than a hang
+    // waiting on a prompt that can never be answered.
+    await expect(
+      selectModelsLib({ noZdr: false }, { interactive: false }, noListingProvider, undefined, async () => "typed")
+    ).rejects.toThrow("No models configured and not in an interactive TTY");
+  });
+
+  test("falls back to comma-separated manual entry when the model list is empty", async () => {
+    const prompt = mock(async () => " manual/one , manual/two ,, ");
+    const result = await withTTY(true, () =>
+      selectModelsLib({ noZdr: false }, {}, noListingProvider, undefined, prompt as any)
+    );
+    expect(result).toEqual([["manual/one", null], ["manual/two", null]]);
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  test("manual entry with no input is an error, not an empty model list", async () => {
+    await expect(
+      withTTY(true, () => selectModelsLib({ noZdr: false }, {}, noListingProvider, undefined, async () => ""))
+    ).rejects.toThrow("No model IDs provided");
+  });
+});
+
+describe("interactive - resolveSubmissionConfigLib", () => {
+  test("throws instead of returning nulls for callers that cannot exit the process", () => {
+    const cfg: MegaPromptConfig = { name: "Test", main_prompt: "Test", sections: [], submission: { models: ["m1"] } };
+    expect(() => resolveSubmissionConfigLib(cfg, {}, {})).toThrow("must specify 'provider' name");
+  });
+
+  test("returns the resolved pair when the provider is named", () => {
+    const cfg: MegaPromptConfig = { name: "Test", main_prompt: "Test", sections: [], submission: { provider: "p", models: ["m1"] } };
+    const [provCfg, subCfg] = resolveSubmissionConfigLib(cfg, {}, { p: { adapter: "test", endpoint: "https://e.test", api_key_env: null } });
+    expect(provCfg._name).toBe("p");
+    expect(subCfg.models).toEqual(["m1"]);
   });
 });
