@@ -202,6 +202,7 @@ Both tools accept the same arguments:
 | `reasoning` | string | No | Reasoning level: `none`, `low`, `medium`, `high` |
 | `noZdr` | boolean | No | Disable Zero Data Retention enforcement |
 | `maxOutputTokens` | integer | No | Output-token limit per request (overrides `submission.max_output_tokens`) |
+| `mode` | string | No | `completion` (default) or `agent` |
 | `dryRun` | boolean | No | Assemble and save bundle only, do not submit to LLM |
 | `outputDir` | string | No | Override output directory for bundle and responses |
 | `known` | string | No | Enable the `<known>` block with this path as its body, overriding the config |
@@ -349,7 +350,7 @@ when omitted), `to` (default `markdown`), `args`, `fallback` (`error` or
 |---|---|
 | `mode` | `completion` (default) or `agent`. |
 | `provider` | Name of an entry in `providers.json`. |
-| `models` | Model IDs to submit to; omit for interactive selection. |
+| `models` | Model IDs to submit to. In completion mode on an interactive TTY, omit this to open model selection; agent mode requires at least one model. |
 | `reasoning` | `none`, `low`, `medium`, or `high`. Defaults to `medium` when the provider supports reasoning, otherwise `none`; see [Reasoning effort](#reasoning-effort). |
 | `interactive` | Allow interactive model selection when `models` is absent. |
 | `enforce_zdr` | Require zero-data-retention endpoints; defaults to the provider's setting. |
@@ -606,11 +607,14 @@ saved:
 }
 ```
 
-Agent model names use Mastra's `provider/model` format. When `provider` is set,
-mega-prompt prefixes an unqualified configured model, so the example resolves
-to `openrouter/z-ai/glm-5.3-flash`. Agent runs are sequential when
-mutating tools are enabled; multiple concurrent agents must not edit the same
-working tree.
+Agent mode has no interactive model picker: it requires at least one model from
+`submission.models`, `submission.default_models`, or `--models`, and refuses to
+run with a second model while `edit`, `write`, or `bash` is enabled, since
+concurrent agents could modify the same working tree. When `submission.provider`
+resolves to a provider configuration, the model ID is sent to that provider's
+endpoint exactly as written, with no prefix. The Mastra `provider/model` format
+is required only when no provider configuration is resolved and Mastra has to
+resolve the model itself.
 
 The agent-mode tool contract follows pi: `read`, `bash`, `edit`, and `write`.
 `read` is enabled by default; the other tools require explicit enablement and
@@ -742,6 +746,7 @@ to the OpenAI-compatible implementation.
 | `--bundle` | Submit an existing prompt file instead of assembling sections. |
 | `--known` | Enable the `<known>` block with this path as its body, overriding `known.path`/`known.items`. |
 | `--no-known` | Disable the `<known>` block even if the config enables it. |
+| `--help`, `-h` | Print usage and exit. |
 
 Examples:
 

@@ -52,8 +52,14 @@ test/
 │       └── mcp.test.ts
 ├── integration/
 │   └── cli.test.ts
+├── setup.ts
 └── test-utils.ts
 ```
+
+`test/setup.ts` is a Bun test preload (see `bunfig.toml`). It supplies
+placeholder provider keys so that the mocked submission tests stay offline and
+the suite passes in a clean checkout, in CI, and in a container, none of which
+have a `.env`. The values are never sent anywhere.
 
 ## What the tests cover
 
@@ -66,9 +72,11 @@ model listing, ZDR-eligible-model lookup, and OpenRouter upstream routing across
 the OpenAI-compatible, OpenRouter, and Anthropic adapters. Network calls are
 mocked.
 
-Agent tests cover the tool registry and its permission gates, approval
-behavior in interactive and non-interactive runs, step budgets, and the
-`_agent.json` sidecar. Model-resolution tests cover turning a `providers.json`
+Agent tests cover the tool registry and its permission gates, tool
+behavior, instruction construction, reasoning streaming, the `_agent.json`
+sidecar, and partial and all-model failure handling. Approval-requiring
+tools are exercised through injected pending results rather than the real
+Mastra approval continuation path. Model-resolution tests cover turning a `providers.json`
 entry into an Anthropic-native or OpenAI-compatible model, request-field
 mapping, and the idle-timeout transport wrapper.
 
@@ -89,7 +97,9 @@ submission, returned response content, file-system integration, and environment
 handling.
 
 CLI integration tests cover argument parsing, section listing, bundle mode,
-dry runs, and the supported section types.
+dry runs, single-file sections, directory filtering, recursive globbing, and
+sanitization. Command sections are covered by the Mega-Prompt unit and MCP
+suites.
 
 ## Test isolation
 
@@ -122,7 +132,7 @@ and output-file creation. They are not part of the offline suite. See
 [`../test/README.md`](../test/README.md) for the current model names and other
 provider-specific notes.
 
-Two live checks cover agent mode specifically:
+One documented live command covers agent mode specifically:
 
 ```bash
 # Minimal check that the model actually calls the read tool.

@@ -52,7 +52,7 @@ bun run ../../src/cli.ts --config mega-config.json --no-zdr
 current ZDR-eligible list — agent mode applies the same ZDR-enforcement
 policy completion mode does and skips a non-eligible model otherwise
 (non-interactively; running without `--no-zdr` from a TTY prompts instead).
-If the configured model (`z-ai/glm-5.3-flash`)
+If the configured model (`nvidia/nemotron-3-ultra-550b-a55b:free`)
 is disabled on OpenRouter's end, override it: add
 `--models "nemotron-3.5-lightning:free"` (or any other current OpenRouter
 model id — no `openrouter/` prefix, that's only for Mastra's own
