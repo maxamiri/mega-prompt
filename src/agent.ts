@@ -370,6 +370,59 @@ export function buildAgentInstructions(config: AgentConfig | undefined): string 
   return contractNote ? `${base}\n\n${contractNote}` : base;
 }
 
+/** How many model steps a run may take. Completion mode registers no tools and is
+ * capped at one step; agent mode honours `agent.max_steps`, with a generous safety
+ * ceiling when the config does not set one. */
+export function resolveMaxSteps(toolsEnabled: boolean, agent: AgentConfig | undefined): number {
+  return toolsEnabled ? (agent?.max_steps ?? 100) : 1;
+}
+
+/** What one settled stream produced, reduced to what the approval loop needs. */
+export interface ApprovalTurn {
+  status: AgentRunResult["status"];
+  runId?: string;
+  toolCallId?: string;
+  result: AgentRunResult;
+}
+
+/** Drives one agent run, carrying the same options into every continuation.
+ *
+ * A tool call gated on `require_approval` makes the run suspend. The loop drains
+ * the stream, normalizes it, and asks `approve` what to do; an approved call
+ * resumes through `resume(true)` and a declined one through `resume(false)`, and
+ * both carry the original options so a continuation request is identical to the
+ * first. With no `approve` callback there is nobody to ask, so the suspended
+ * result is returned as-is rather than guessed at.
+ *
+ * Kept separate from the Mastra wiring above so the loop can be tested without
+ * driving Mastra's internal snapshot protocol.
+ */
+export async function driveApprovalLoop(opts: {
+  initial: any;
+  runOptions: Record<string, unknown>;
+  approve?: (info: { model: string; runId?: string; toolCallId?: string }) => Promise<boolean>;
+  resume: (previous: any, approved: boolean) => Promise<any>;
+  drain: (output: any) => Promise<void>;
+  normalize: (output: any) => Promise<AgentRunResult>;
+  model: string;
+  maxContinuations?: number;
+}): Promise<AgentRunResult> {
+  const { initial, runOptions, approve, resume, drain, normalize, model } = opts;
+  const maxContinuations = opts.maxContinuations ?? 32;
+  let streamOutput = initial;
+  for (let attempt = 0; attempt < maxContinuations; attempt++) {
+    await drain(streamOutput);
+    const result = await normalize(streamOutput);
+    if (result.status !== "pending_approval" || !approve) return result;
+    const approved = await approve({ model, runId: result.runId, toolCallId: result.toolCallId });
+    streamOutput = await resume(
+      { runId: result.runId, toolCallId: result.toolCallId, options: runOptions },
+      approved
+    );
+  }
+  throw new Error("Agent exceeded the approval continuation limit");
+}
+
 /** Runs a single Mastra generation, with or without local tools. When
  * `input.toolsEnabled` is false (completion mode: no tool-calling), no tools are
  * registered at all regardless of `config.agent.tools`, and the run is capped at
@@ -404,7 +457,7 @@ export const runMastraAgent: AgentRunner = async (input) => {
   const options: Record<string, unknown> = {
     // Keep a generous safety ceiling when callers do not provide one. The
     // study runner overrides this explicitly for reproducible experiments.
-    maxSteps: toolsEnabled ? (input.config.agent?.max_steps ?? 100) : 1,
+    maxSteps: resolveMaxSteps(toolsEnabled, input.config.agent),
   };
   // Reasoning is not set here: Mastra's modelSettings.reasoning has no effect with the
   // installed AI SDK providers (see FUTURE-PLAN.md). It reaches the request only through
@@ -413,17 +466,18 @@ export const runMastraAgent: AgentRunner = async (input) => {
   // spread `options`), so each request of an agent run carries the same limit.
   if (input.maxOutputTokens) options.modelSettings = { maxOutputTokens: input.maxOutputTokens };
 
-  let streamOutput: any = await agent.stream(input.prompt, options as any);
-  for (let attempt = 0; attempt < 32; attempt++) {
-    await drainTextStream(streamOutput, input.onToken, input.onToolEvent, input.showReasoning);
-    const result = await normalizeStreamOutput(streamOutput);
-    if (result.status !== "pending_approval" || !input.approve) return result;
-    const approved = await input.approve({ model: input.model, runId: result.runId, toolCallId: result.toolCallId });
-    streamOutput = approved
-      ? await agent.approveToolCall({ ...options, runId: result.runId, toolCallId: result.toolCallId } as any)
-      : await agent.declineToolCall({ ...options, runId: result.runId, toolCallId: result.toolCallId, reason: "Approval declined" } as any);
-  }
-  throw new Error("Agent exceeded the approval continuation limit");
+  return driveApprovalLoop({
+    initial: await agent.stream(input.prompt, options as any),
+    runOptions: options,
+    approve: input.approve,
+    model: input.model,
+    drain: (output) => drainTextStream(output, input.onToken, input.onToolEvent, input.showReasoning),
+    normalize: (output) => normalizeStreamOutput(output),
+    resume: (previous, approved) =>
+      approved
+        ? agent.approveToolCall({ ...options, runId: previous.runId, toolCallId: previous.toolCallId } as any)
+        : agent.declineToolCall({ ...options, runId: previous.runId, toolCallId: previous.toolCallId, reason: "Approval declined" } as any),
+  });
 };
 
 export function normalizeAgentModel(model: string, provider?: string): string {

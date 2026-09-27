@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { buildAgentInstructions, buildCompletionInstructions, createLocalTools, normalizeAgentModel } from "../../../src/agent.ts";
+import { buildAgentInstructions, buildCompletionInstructions, createLocalTools, driveApprovalLoop, normalizeAgentModel, resolveMaxSteps } from "../../../src/agent.ts";
 import type { AgentFileOps, AgentRunResult } from "../../../src/agent.ts";
 import type { MegaPromptConfig } from "../../../src/mega-prompt.ts";
 import { runMegaInternal } from "../../../src/mcp.ts";
@@ -457,5 +457,115 @@ describe("completion instructions", () => {
     const system = bodies[0].messages.find((message: any) => message.role === "system");
     expect(system.content).toBe("Completion only.");
     expect(bodies[0]).not.toHaveProperty("tools");
+  });
+});
+
+describe("agent approval continuation and step budget", () => {
+  /** A settled stream as the loop sees it: either a finished run or one that
+   * suspended on a tool call awaiting approval. */
+  function settled(status: "completed" | "pending_approval", id: string): AgentRunResult {
+    return status === "pending_approval"
+      ? { status, text: "", toolCalls: [{ id }], toolResults: [], steps: [], runId: `run-${id}`, toolCallId: `call-${id}` }
+      : { status, text: "done", toolCalls: [], toolResults: [], steps: [] };
+  }
+
+  /** Wires the loop to a scripted sequence of settled results, recording how it
+   * was driven, so the Mastra snapshot protocol stays out of the test. */
+  function harness(script: AgentRunResult[], approve?: (info: any) => Promise<boolean>) {
+    const drained: number[] = [];
+    const resumed: { approved: boolean; runId?: string; toolCallId?: string; options: any }[] = [];
+    let i = 0;
+    const runOptions = { maxSteps: 5 };
+    return {
+      drained,
+      resumed,
+      drive: (overrides: Record<string, any> = {}) =>
+        driveApprovalLoop({
+          initial: 0,
+          runOptions,
+          approve,
+          model: "test/model",
+          maxContinuations: 8,
+          drain: async (n) => { drained.push(n); },
+          normalize: async () => script[Math.min(i++, script.length - 1)],
+          resume: async (previous, approved) => {
+            resumed.push({ approved, runId: previous.runId, toolCallId: previous.toolCallId, options: previous.options });
+            return resumed.length;
+          },
+          ...overrides,
+        }),
+    };
+  }
+
+  test("an approval-required call in a TTY is approved and resumed", async () => {
+    const h = harness([settled("pending_approval", "a"), settled("completed", "a")], async () => true);
+    const result = await h.drive();
+    expect(h.resumed).toEqual([
+      { approved: true, runId: "run-a", toolCallId: "call-a", options: { maxSteps: 5 } },
+    ]);
+    expect(result.status).toBe("completed");
+  });
+
+  test("a declined approval resumes through the decline path instead", async () => {
+    const h = harness([settled("pending_approval", "a"), settled("completed", "a")], async () => false);
+    const result = await h.drive();
+    expect(h.resumed).toHaveLength(1);
+    expect(h.resumed[0].approved).toBe(false);
+    expect(result.status).toBe("completed");
+  });
+
+  test("the approver is told which run and tool call it is deciding on", async () => {
+    const seen: any[] = [];
+    const h = harness([settled("pending_approval", "b"), settled("completed", "b")], async (info) => {
+      seen.push(info);
+      return true;
+    });
+    await h.drive();
+    expect(seen).toEqual([{ model: "test/model", runId: "run-b", toolCallId: "call-b" }]);
+  });
+
+  test("non-interactive suspension without an approver returns the pending result", async () => {
+    // No approve callback means nobody can decide, so the suspended run is
+    // returned as-is rather than being silently approved.
+    const h = harness([settled("pending_approval", "c")], undefined);
+    const result = await h.drive();
+    expect(result.status).toBe("pending_approval");
+    expect(result.toolCallId).toBe("call-c");
+    expect(h.resumed).toEqual([]);
+  });
+
+  test("every continuation carries the original run options", async () => {
+    const h = harness(
+      [settled("pending_approval", "d"), settled("pending_approval", "e"), settled("completed", "f")],
+      async () => true
+    );
+    const result = await h.drive();
+    expect(result.status).toBe("completed");
+    expect(h.resumed.map(r => r.approved)).toEqual([true, true]);
+    expect(h.resumed.every(r => r.options.maxSteps === 5)).toBe(true);
+  });
+
+  test("a run that never stops asking for approval fails loudly", async () => {
+    const h = harness([settled("pending_approval", "loop")], async () => true);
+    await expect(h.drive({ maxContinuations: 3 })).rejects.toThrow("Agent exceeded the approval continuation limit");
+    expect(h.resumed).toHaveLength(3);
+  });
+
+  test("a completed run never consults the approver", async () => {
+    let asked = 0;
+    const h = harness([settled("completed", "z")], async () => { asked++; return true; });
+    const result = await h.drive();
+    expect(result.status).toBe("completed");
+    expect(asked).toBe(0);
+    expect(h.drained).toEqual([0]);
+  });
+
+  test("agent mode honours agent.max_steps, completion mode is capped at one", () => {
+    expect(resolveMaxSteps(true, { max_steps: 12 })).toBe(12);
+    expect(resolveMaxSteps(true, {})).toBe(100);
+    expect(resolveMaxSteps(true, undefined)).toBe(100);
+    // Completion mode registers no tools, so it gets one step regardless of config.
+    expect(resolveMaxSteps(false, { max_steps: 12 })).toBe(1);
+    expect(resolveMaxSteps(false, undefined)).toBe(1);
   });
 });

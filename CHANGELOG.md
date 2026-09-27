@@ -53,6 +53,10 @@ level.
 
 - Agent mode with reasoning `none` sent `{"reasoning": {"effort": "none"}}`
   and `require_parameters: true`; it now sends neither, like completion mode.
+- A `glob` section whose pattern ended in a bare `**`, such as `dir/**`,
+  matched nothing and produced an empty section. A trailing `**` now collects
+  every file below that directory, so it behaves as `dir/**/*`. Patterns
+  ending in anything else, including `**/*.md`, are unchanged.
 
 ### Removed
 

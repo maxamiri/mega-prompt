@@ -74,9 +74,16 @@ mocked.
 
 Agent tests cover the tool registry and its permission gates, tool
 behavior, instruction construction, reasoning streaming, the `_agent.json`
-sidecar, and partial and all-model failure handling. Approval-requiring
-tools are exercised through injected pending results rather than the real
-Mastra approval continuation path. Model-resolution tests cover turning a `providers.json`
+sidecar, and partial and all-model failure handling.
+
+The approval continuation loop is tested through `driveApprovalLoop`, which
+owns the suspend/resume/continue bookkeeping and takes the stream driver as an
+argument, so the loop is exercised without driving Mastra's internal snapshot
+protocol: an approval-required call approved in a TTY, a declined approval, the
+run and tool-call identifiers the approver is shown, non-interactive suspension
+returning the pending result when there is no approver, the original run options
+carried into every continuation, a run that keeps asking failing loudly, and
+`agent.max_steps` including completion mode's cap of one step. Model-resolution tests cover turning a `providers.json`
 entry into an Anthropic-native or OpenAI-compatible model, request-field
 mapping, and the idle-timeout transport wrapper.
 
@@ -97,9 +104,9 @@ submission, returned response content, file-system integration, and environment
 handling.
 
 CLI integration tests cover argument parsing, section listing, bundle mode,
-dry runs, single-file sections, directory filtering, recursive globbing, and
-sanitization. Command sections are covered by the Mega-Prompt unit and MCP
-suites.
+dry runs, single-file sections, directory filtering, recursive globbing, a
+`command` section (through an injected `spawnSync`, so nothing is executed
+locally), and sanitization.
 
 ## Test isolation
 

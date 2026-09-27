@@ -357,6 +357,63 @@ describe("cli - Section types integration", () => {
     expect(prompt).not.toContain("test.js");
   });
 
+  test("command section runs the configured argv and includes its stdout", async () => {
+    writeFileSync(join(testDir, "notes.md"), "notes");
+
+    const configPath = join(testDir, "config.json");
+    writeFileSync(configPath, JSON.stringify({
+      name: "Test",
+      main_prompt: "Test",
+      sections: [
+        { tag: "generated", type: "command", command: ["my-adapter", "--format", "md"] },
+      ],
+    }));
+
+    const { loadConfig, assemblePrompt } = await import("../../src/mega-prompt.ts");
+    const cfg = loadConfig(configPath);
+    const calls: { cmd: string[]; cwd?: string; env?: Record<string, string>; timeout?: number }[] = [];
+    // A fake spawn keeps the test offline: nothing is executed locally, and the
+    // argv, working directory, and timeout the section would really use are
+    // asserted instead.
+    const spawnSync = ((cmd: string[], options: any) => {
+      calls.push({ cmd, cwd: options?.cwd, env: options?.env, timeout: options?.timeout });
+      return { exitCode: 0, stdout: new TextEncoder().encode("# Generated\n\nbody"), stderr: new Uint8Array() };
+    }) as any;
+
+    const prompt = assemblePrompt(cfg, new Set(["generated"]), undefined, spawnSync);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].cmd).toEqual(["my-adapter", "--format", "md"]);
+    // The cwd is the config directory, like every other section input.
+    expect(calls[0].cwd).toBe(testDir);
+    expect(calls[0].timeout).toBe(120_000);
+    expect(prompt).toContain("Generated");
+    // The <command: ...> label only appears once the output is clipped, so the
+    // argv itself is asserted through the recorded spawn rather than the prompt.
+    expect(prompt).toContain("<generated>");
+  });
+
+  test("command section reports a non-zero exit instead of its stdout", async () => {
+    const configPath = join(testDir, "config.json");
+    writeFileSync(configPath, JSON.stringify({
+      name: "Test",
+      main_prompt: "Test",
+      sections: [{ tag: "generated", type: "command", command: ["my-adapter"] }],
+    }));
+
+    const { loadConfig, assemblePrompt } = await import("../../src/mega-prompt.ts");
+    const cfg = loadConfig(configPath);
+    const spawnSync = (() => ({
+      exitCode: 3,
+      stdout: new Uint8Array(),
+      stderr: new TextEncoder().encode("adapter exploded"),
+    })) as any;
+
+    const prompt = assemblePrompt(cfg, new Set(["generated"]), undefined, spawnSync);
+    expect(prompt).toContain("command exited 3");
+    expect(prompt).toContain("adapter exploded");
+  });
+
   test("glob section matches recursive patterns", async () => {
     writeFileSync(join(testDir, "README.md"), "# Root");
     writeFileSync(join(testDir, "docs", "guide.md"), "# Guide");
