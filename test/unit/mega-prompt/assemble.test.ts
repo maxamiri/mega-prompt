@@ -240,6 +240,9 @@ describe("mega-prompt - Glob Matching", () => {
     "/dir/sub/deep/d.txt": "d",
     "/other/x.txt": "x",
   });
+  // The prompt's own instructions show a literal `<file path="...">` example; skip it.
+  const includedPaths = (prompt: string) =>
+    [...prompt.matchAll(/<file path="([^"]*)">/g)].map(m => m[1]).filter(p => p !== "...");
 
   test("globWalk matches ** recursively", () => {
     const section = { tag: "all", type: "glob" as const, path: "**/*.txt" };
@@ -264,11 +267,8 @@ describe("mega-prompt - Glob Matching", () => {
       new Set(["all"]),
       fs
     );
-    expect(result).toContain("dir/b.txt");
-    expect(result).toContain("dir/sub/c.txt");
-    expect(result).toContain("dir/sub/deep/d.txt");
-    expect(result).not.toContain("a.txt");
-    expect(result).not.toContain("other/x.txt");
+    // Exact list, not toContain: each file must appear once, not once per level.
+    expect(includedPaths(result)).toEqual(["dir/b.txt", "dir/sub/c.txt", "dir/sub/deep/d.txt"]);
   });
 
   test("a bare ** at the root collects every file at any depth", () => {
@@ -278,11 +278,13 @@ describe("mega-prompt - Glob Matching", () => {
       new Set(["all"]),
       fs
     );
-    expect(result).toContain("a.txt");
-    expect(result).toContain("dir/b.txt");
-    expect(result).toContain("dir/sub/c.txt");
-    expect(result).toContain("dir/sub/deep/d.txt");
-    expect(result).toContain("other/x.txt");
+    expect(includedPaths(result)).toEqual([
+      "a.txt",
+      "dir/b.txt",
+      "dir/sub/c.txt",
+      "dir/sub/deep/d.txt",
+      "other/x.txt",
+    ]);
   });
 
   test("globWalk matches specific directory", () => {
