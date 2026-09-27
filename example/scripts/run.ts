@@ -143,6 +143,9 @@ async function buildConfig(
   };
 
   if (example === "tests") {
+    // Absolute, and inside the mounted worktree, so the reply, the metadata
+    // sidecar, and the reasoning trace are copied back out after the run.
+    out.output_dir = join(baseDir, task.output_dir ?? "example-output");
     out.agent = {
       max_steps: cfg.agent?.max_steps ?? 60,
       tools: {
@@ -152,7 +155,6 @@ async function buildConfig(
         bash: { enabled: true, require_approval: false, timeout: cfg.agent?.bash_timeout_seconds ?? 600 },
       },
     };
-    delete out.output_dir; // a relative output_dir would land in the container's /repo
   }
 
   await mkdir(resolve(dest, ".."), { recursive: true });
