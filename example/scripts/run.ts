@@ -137,6 +137,7 @@ async function buildConfig(
       max_output_tokens: cfg.max_output_tokens,
       request_timeout: cfg.request_timeout,
       show_reasoning: cfg.show_reasoning,
+      enforce_zdr: cfg.enforce_zdr,
       provider_routing: cfg.provider_routing,
     },
   };
