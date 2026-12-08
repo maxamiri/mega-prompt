@@ -48,6 +48,24 @@ Whenever assembly succeeds, the bundle is saved to disk before submission,
 making it possible to inspect exactly what was sent. Use `--dry-run` to
 assemble the bundle without making an API request.
 
+## Paper
+
+The paper describing and evaluating `mega-prompt` is on arXiv:
+[Mega-Prompt: Declarative Context Assembly](https://arxiv.org/abs/2612.08599)
+(arXiv:2612.08599).
+
+```bibtex
+@misc{amiri2026megaprompt,
+  title         = {Mega-Prompt: Declarative Context Assembly},
+  author        = {Amiri, Max and Eyers, David},
+  year          = {2026},
+  eprint        = {2612.08599},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.SE},
+  url           = {https://arxiv.org/abs/2612.08599}
+}
+```
+
 ## Common uses
 
 - Bundle one package, its tests, and its documentation for explanation,
